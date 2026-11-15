@@ -1,0 +1,14 @@
+# Required
+PyQt5>=5.15
+
+# Runs local GGUF models (see the README for GPU builds)
+llama-cpp-python>=0.3.28
+
+# Optional: if one is missing, only the related feature is turned off
+psutil          # RAM and CPU info, hardware monitor
+nvidia-ml-py    # NVIDIA GPU and VRAM info (pynvml)
+pypdf           # Attaching PDF files
+python-docx     # Attaching Word (.docx) files
+vosk            # Voice input (microphone)
+sounddevice     # Voice input (microphone)
+pywin32; sys_platform == "win32"   # Reading answers aloud (Windows' built-in voices)
