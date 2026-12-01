@@ -17,11 +17,24 @@ $Iscc = @(
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $Iscc) { throw "Inno Setup was not found." }
 
-if (-not (Test-Path $Python)) {
+$NewEnv = -not (Test-Path $Python)
+if ($NewEnv) {
     & py -3.11 -m venv (Join-Path $Build "env")
     if ($LASTEXITCODE) { throw "Could not create the build environment." }
-    & $Python -m pip install --quiet --disable-pip-version-check -r "$PSScriptRoot\requirements-build.txt"
-    if ($LASTEXITCODE) { throw "Could not install the build requirements." }
+}
+# Every build syncs the pinned versions, so a changed requirements file reaches an existing environment too
+& $Python -m pip install --quiet --disable-pip-version-check -r "$PSScriptRoot\requirements-build.txt"
+if ($LASTEXITCODE) { throw "Could not install the build requirements." }
+# Speech recognition built with Vulkan so it runs on the graphics card (PyPI's wheel is processor only)
+$Whisper = Get-ChildItem "$PSScriptRoot\wheels" -Filter "pywhispercpp-*.whl" -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $Whisper) { throw "The Vulkan speech engine is missing: run installer\build-whisper-vulkan.ps1 first." }
+& $Python -m pip install --quiet --disable-pip-version-check --no-deps --force-reinstall $Whisper.FullName
+if ($LASTEXITCODE) { throw "Could not install the speech engine." }
+# The app moved from PyQt5 to PySide6 and from Vosk to whisper.cpp; an older environment still has those
+$ErrorActionPreference = "Continue"    # "not installed" warnings on stderr must not stop the build
+& $Python -m pip uninstall --quiet --yes PyQt5 PyQt5-Qt5 PyQt5_sip vosk 2>$null
+$ErrorActionPreference = "Stop"
+if ($NewEnv) {
     # The Vulkan engine runs on NVIDIA, AMD and Intel cards and needs no CUDA install
     & $Python -m pip install --quiet --disable-pip-version-check --no-deps --only-binary ":all:" `
         --index-url "https://abetlen.github.io/llama-cpp-python/whl/vulkan/" "llama-cpp-python==0.3.36"

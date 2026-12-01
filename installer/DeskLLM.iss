@@ -1,5 +1,5 @@
 ; DeskLLM installer. Built by build.ps1; AppBuild points at the PyInstaller output folder.
-#define AppVersion "0.9.0"
+#define AppVersion "0.9.1"
 #ifndef AppBuild
   #define AppBuild "C:\dlb\dist\DeskLLM"
 #endif
@@ -26,6 +26,8 @@ SetupIconFile=..\assets\deskllm.ico
 UninstallDisplayIcon={app}\DeskLLM.exe
 UninstallDisplayName=DeskLLM
 CloseApplications=yes
+; DeskLLM holds this mutex while it runs: setup and uninstall ask to close it instead of leaving locked files behind
+AppMutex=DeskLLM.Running
 WizardStyle=modern dark hidebevels
 WizardBackColor=#1e1e1e
 WizardImageFile=wizard_large.png
@@ -46,12 +48,12 @@ english.CompCuda=NVIDIA CUDA engine, faster on RTX 30, 40 and 50 cards (620 MB d
 turkish.CompCuda=NVIDIA CUDA motoru, RTX 30, 40 ve 50 kartlarda daha hızlı (620 MB indirir)
 english.CuDAInstalling=Setting up the CUDA engine, this can take a few minutes...
 turkish.CuDAInstalling=CUDA motoru hazırlanıyor, birkaç dakika sürebilir...
-english.CompVoice=Speech recognition for the microphone
-turkish.CompVoice=Mikrofon için konuşma tanıma
-english.CompVoiceTr=Turkish
-turkish.CompVoiceTr=Türkçe
-english.CompVoiceEn=English
-turkish.CompVoiceEn=İngilizce
+english.CompVoice=Speech recognition for the microphone, any language (Whisper)
+turkish.CompVoice=Mikrofon için konuşma tanıma, her dilde (Whisper)
+english.CompVoiceTurbo=Turbo: most accurate, best with a graphics card (547 MB download)
+turkish.CompVoiceTurbo=Turbo: en doğru yazan, ekran kartıyla en iyisi (547 MB indirir)
+english.CompVoiceSmall=Small: lighter, for computers without a graphics card (181 MB download)
+turkish.CompVoiceSmall=Small: daha hafif, ekran kartı olmayan bilgisayarlar için (181 MB indirir)
 english.CompDocs=Search documents by meaning (better answers from your files)
 turkish.CompDocs=Belgelerde anlamına göre arama (dosyalarından daha iyi cevap)
 english.CompModel=Starter AI model: Gemma 4 E4B (needs about 6 GB VRAM or plenty of RAM)
@@ -64,8 +66,8 @@ english.DownloadDesc=Press Cancel to skip what is left. You can get these inside
 turkish.DownloadDesc=Kalanları atlamak için İptal'e bas. Bunları sonra uygulamanın içinden de alabilirsin.
 english.DownloadFailed=These optional items could not be installed:%n%n%1%n%nDeskLLM works without them. You can download them inside the app later.
 turkish.DownloadFailed=Bu isteğe bağlı parçalar kurulamadı:%n%n%1%n%nDeskLLM onlar olmadan da çalışır. Sonra uygulamanın içinden indirebilirsin.
-english.RemoveData=Also delete your chats and downloaded models?%n%nThis cannot be undone.
-turkish.RemoveData=Sohbetlerin ve indirdiğin modeller de silinsin mi?%n%nBu işlem geri alınamaz.
+english.RemoveData=Also delete your chats and downloaded models?%n%nYes: the DeskLLM folder is removed completely. This cannot be undone.%n%nNo: your chats and models stay in this folder, and if you install DeskLLM there again you continue where you left off:%n%1
+turkish.RemoveData=Sohbetlerin ve indirdiğin modeller de silinsin mi?%n%nEvet: DeskLLM klasörü tamamen silinir. Bu işlem geri alınamaz.%n%nHayır: sohbetlerin ve modellerin bu klasörde kalır, DeskLLM'i aynı yere yeniden kurarsan kaldığın yerden devam edersin:%n%1
 english.RunApp=Open DeskLLM
 turkish.RunApp=DeskLLM'i aç
 
@@ -76,8 +78,8 @@ Name: "custom"; Description: "{cm:TypeCustom}"; Flags: iscustom
 Name: "app"; Description: "{cm:CompApp}"; Types: custom; Flags: fixed
 Name: "cuda"; Description: "{cm:CompCuda}"; ExtraDiskSpaceRequired: 700000000; Check: HasNvidiaDriver
 Name: "voice"; Description: "{cm:CompVoice}"
-Name: "voice\tr"; Description: "{cm:CompVoiceTr}"; ExtraDiskSpaceRequired: 57000000
-Name: "voice\en"; Description: "{cm:CompVoiceEn}"; ExtraDiskSpaceRequired: 68000000
+Name: "voice\turbo"; Description: "{cm:CompVoiceTurbo}"; ExtraDiskSpaceRequired: 574041195; Flags: exclusive
+Name: "voice\small"; Description: "{cm:CompVoiceSmall}"; ExtraDiskSpaceRequired: 190085487; Flags: exclusive
 Name: "docs"; Description: "{cm:CompDocs}"; ExtraDiskSpaceRequired: 333590944
 Name: "model"; Description: "{cm:CompModel}"; ExtraDiskSpaceRequired: 5405170144
 
@@ -88,6 +90,9 @@ Name: "desktopicon"; Description: "{cm:TaskDesktop}"
 ; An update replaces the program files. chats and models stay.
 Type: filesandordirs; Name: "{app}\_internal"
 Type: filesandordirs; Name: "{app}\engine_cuda"
+; Speech packs of the old Vosk recognizer (before 0.9.1): the app uses Whisper now
+Type: filesandordirs; Name: "{app}\models\vosk-tr"
+Type: filesandordirs; Name: "{app}\models\vosk-en"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\engine_cuda"
@@ -108,9 +113,9 @@ Filename: "{app}\DeskLLM.exe"; Description: "{cm:RunApp}"; Flags: nowait postins
 
 [Code]
 const
-  VOICE_URL = 'https://alphacephei.com/vosk/models/';
-  VOICE_TR = 'vosk-model-small-tr-0.3';
-  VOICE_EN = 'vosk-model-small-en-us-0.15';
+  WHISPER_URL = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/';
+  VOICE_TURBO = 'ggml-large-v3-turbo-q5_0.bin';
+  VOICE_SMALL = 'ggml-small-q5_1.bin';
   EMBED_FILE = 'embeddinggemma-300M-Q8_0.gguf';
   EMBED_URL = 'https://huggingface.co/ggml-org/embeddinggemma-300M-GGUF/resolve/main/embeddinggemma-300M-Q8_0.gguf';
   MODEL_FILE = 'google_gemma-4-E4B-it-Q4_K_M.gguf';
@@ -151,10 +156,7 @@ begin
     Exit;
   if HasNvidiaDriver then
     WizardSelectComponents('cuda');
-  if ActiveLanguage = 'turkish' then
-    WizardSelectComponents('voice\tr')
-  else
-    WizardSelectComponents('voice\en');
+  WizardSelectComponents('voice\turbo');
 end;
 
 procedure AddFailed(const Name: String);
@@ -184,8 +186,8 @@ begin
   Failed := '';
   DownloadPage.Show;
   try
-    if Fetch('voice\tr', VOICE_URL + VOICE_TR + '.zip', VOICE_TR + '.zip', '8c8d07cec1bce31add14967c16891c84152cdf76d391e33c08278119b9ea96e5') then
-      if Fetch('voice\en', VOICE_URL + VOICE_EN + '.zip', VOICE_EN + '.zip', '30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498') then
+    if Fetch('voice\turbo', WHISPER_URL + VOICE_TURBO, VOICE_TURBO, '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2') then
+      if Fetch('voice\small', WHISPER_URL + VOICE_SMALL, VOICE_SMALL, 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb') then
         if Fetch('docs', EMBED_URL, EMBED_FILE, 'b5ce9d77a3fc4b3b39ccb5643c36777911cc4eb46a66962eadfa3f5f60490d63') then
           if Fetch('cuda', ENGINE_URL, ENGINE_ZIP, '2db1d93d452244cbb400d32c64c2467f2f2d373f8014a60b778b5b67973ed9db') then
             if Fetch('cuda', CUBLAS_URL, CUBLAS_ZIP, '4ac4847bbe4f7709b244956fcfc32197a2954ee70b155cb67eebd9ee26f7e339') then
@@ -200,29 +202,6 @@ begin
   Result := True;
   if CurPageID = wpReady then
     DownloadOptional;
-end;
-
-procedure InstallVoice(const Package, Lang: String);
-var
-  Zip, Models, Unpack, Target: String;
-begin
-  Zip := ExpandConstant('{tmp}\' + Package + '.zip');
-  if not FileExists(Zip) then
-    Exit;
-  Models := ExpandConstant('{app}\models');
-  Unpack := Models + '\_unpack_' + Lang;
-  Target := Models + '\vosk-' + Lang;
-  try
-    ForceDirectories(Unpack);
-    ExtractArchive(Zip, Unpack, '', True, nil);
-    DelTree(Target, True, True, True);
-    if not RenameFile(Unpack + '\' + Package, Target) then
-      RaiseException('rename failed');
-  except
-    Log('Voice install failed: ' + GetExceptionMessage);
-    AddFailed(Package);
-  end;
-  DelTree(Unpack, True, True, True);
 end;
 
 procedure MoveDlls(const Source, Dest: String);
@@ -311,8 +290,8 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then begin
     InstallCuda;
-    InstallVoice(VOICE_TR, 'tr');
-    InstallVoice(VOICE_EN, 'en');
+    MoveDownloaded(VOICE_TURBO, ExpandConstant('{app}\models\whisper'));
+    MoveDownloaded(VOICE_SMALL, ExpandConstant('{app}\models\whisper'));
     MoveDownloaded(EMBED_FILE, ExpandConstant('{app}\models\embedding'));
     WriteFirstConfig(MoveDownloaded(MODEL_FILE, ExpandConstant('{app}\models\ai_models')));
     if Failed <> '' then
@@ -320,12 +299,24 @@ begin
   end;
 end;
 
+{ Only the folders DeskLLM itself writes are deleted, never the whole install folder:
+  someone may have installed into a folder that holds other files too. }
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  App: String;
+  I: Integer;
 begin
-  if (CurUninstallStep = usPostUninstall) and not UninstallSilent then
-    if MsgBox(CustomMessage('RemoveData'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then begin
-      DelTree(ExpandConstant('{app}\chats'), True, True, True);
-      DelTree(ExpandConstant('{app}\models'), True, True, True);
-      RemoveDir(ExpandConstant('{app}'));
-    end;
+  if (CurUninstallStep = usPostUninstall) and not UninstallSilent then begin
+    App := ExpandConstant('{app}');
+    if MsgBox(FmtMessage(CustomMessage('RemoveData'), [App]), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+      { An antivirus scan can hold a file for a moment, so a failed attempt is tried again }
+      for I := 1 to 10 do begin
+        DelTree(App + '\chats', True, True, True);
+        DelTree(App + '\models', True, True, True);
+        DelTree(App + '\engine_cuda', True, True, True);
+        if RemoveDir(App) or not DirExists(App) then
+          Break;
+        Sleep(300);
+      end;
+  end;
 end;
