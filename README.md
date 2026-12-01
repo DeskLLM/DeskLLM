@@ -49,7 +49,7 @@ Terminal komutlarıyla uğraşmana, Python kurmana ya da API anahtarı almana ge
 - Görsel destekli modellerle resimler hakkında konuşma
 
 **Ses**
-- Mikrofonla Türkçe ve İngilizce yazdırma, internetsiz
+- Mikrofonla yazdırma: hangi dilde konuştuğunu kendisi anlar, susunca kendiliğinden durur, internetsiz çalışır
 - Cevapları Windows'un kendi sesleriyle okutma
 
 **Donanım**
@@ -83,7 +83,7 @@ CUDA motoru için NVIDIA sürücüsünün 580 veya üstü olması gerekir. Sür�
 
 ## Kurulum
 
-1. [Releases](https://github.com/DeskLLM/DeskLLM/releases) sayfasından `DeskLLM-Setup-0.9.0.exe` dosyasını indir (50 MB).
+1. [Releases](https://github.com/DeskLLM/DeskLLM/releases) sayfasından `DeskLLM-Setup-0.9.1.exe` dosyasını indir (50 MB).
 2. Dosyayı çalıştır. Yönetici izni istemez.
 3. İstediğin seçmeli parçaları işaretle, kurulumu bitir.
 
@@ -92,7 +92,7 @@ Uygulama, Python ve Vulkan motoru kurulum dosyasının içinde gelir, ayrıca bi
 | Seçmeli parça | Ne işe yarar? | İndirme |
 |---|---|---|
 | NVIDIA CUDA motoru | Uyumlu RTX kartlarda daha yüksek hız | 620 MB |
-| Konuşma tanıma (Türkçe, İngilizce) | Mikrofonla yazdırma | Dil başına yaklaşık 40 MB |
+| Konuşma tanıma (Whisper, her dilde) | Mikrofonla yazdırma, ekran kartı varsa onunla | Turbo 547 MB ya da Small 181 MB |
 | Belgelerde anlamına göre arama | Dosyalardan daha isabetli cevap | 330 MB |
 | Başlangıç modeli (Gemma 4 E4B) | Kurulumdan sonra hemen sohbet | 5,4 GB |
 
@@ -116,10 +116,11 @@ Turu daha sonra **Ayarlar → Uygulama Ayarları → Turu Başlat** ile yeniden 
 
 | Donanım | Motor | Durum |
 |---|---|---|
-| NVIDIA RTX 30 serisi | CUDA veya Vulkan | RTX 3070'te denendi |
+| NVIDIA RTX 30 serisi | CUDA veya Vulkan | ✅ RTX 3070'te çalışıyor |
 | NVIDIA RTX 40 serisi | CUDA veya Vulkan | Destekleniyor, gerçek kartta denenmedi |
 | NVIDIA RTX 50 serisi | CUDA veya Vulkan | Deneysel, gerçek kartta denenmedi |
-| AMD ve Intel | Vulkan | Deneysel, gerçek kartta denenmedi |
+| AMD Radeon | Vulkan | ✅ RX 7600'de çalışıyor |
+| Intel | Vulkan | Deneysel, gerçek kartta denenmedi |
 | Ekran kartı yok | İşlemci | Çalışır, daha yavaştır |
 
 CUDA kullanılamazsa uygulama kendiliğinden Vulkan ile devam eder. Vulkan da yoksa model işlemcide çalışır.
@@ -199,7 +200,7 @@ powershell -ExecutionPolicy Bypass -File installer\build.ps1
 
 - Şu an yalnızca Windows sürümü var.
 - Kurulum dosyası imzasız olduğu için Windows uyarı gösterebilir.
-- AMD, Intel ve RTX 50 desteği gerçek kartlarda henüz denenmedi.
+- Intel ve RTX 50 desteği gerçek kartlarda henüz denenmedi.
 - Görsel destekli modeller Vulkan ve CUDA kurulumlarında tam olarak denenmedi.
 
 ## Yol haritası
@@ -220,7 +221,7 @@ Hata bildirirken **Ayarlar → Hakkında → Sürüm Bilgisini Kopyala** çıkt�
 
 ## Teşekkürler
 
-DeskLLM şu açık kaynak projeler sayesinde çalışır: [llama.cpp](https://github.com/ggml-org/llama.cpp), [llama-cpp-python](https://github.com/abetlen/llama-cpp-python), [PyQt5](https://www.riverbankcomputing.com/software/pyqt/), [Vosk](https://alphacephei.com/vosk/), [Lucide](https://lucide.dev) ve [Simple Icons](https://simpleicons.org).
+DeskLLM şu açık kaynak projeler sayesinde çalışır: [llama.cpp](https://github.com/ggml-org/llama.cpp), [llama-cpp-python](https://github.com/abetlen/llama-cpp-python), [Qt for Python (PySide6)](https://www.qt.io/qt-for-python), [whisper.cpp](https://github.com/ggml-org/whisper.cpp), [Lucide](https://lucide.dev) ve [Simple Icons](https://simpleicons.org).
 
 ## Lisans
 

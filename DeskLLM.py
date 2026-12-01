@@ -42,22 +42,28 @@ if CUDA_ACTIVE:
 
     _ctypes.CDLL.__init__ = _open_cuda_dll
 
-# llama_cpp must load before PyQt5: the other way round the Vulkan build (AMD/Intel cards) crashes while opening the GPU
+# llama_cpp must load before Qt: the other way round the Vulkan build (AMD/Intel cards) crashes while opening the GPU
 try:
     import llama_cpp as _llama_cpp_first
 except Exception:
     pass        # the real import further down catches the error
-from PyQt5.QtWidgets import (
+from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout,
     QPushButton, QLabel, QLineEdit, QScrollArea, QFrame,
     QFileDialog, QTextEdit, QMessageBox, QSlider, QComboBox,
     QProgressBar, QSizePolicy, QMenu, QGraphicsOpacityEffect,
-    QLayout, QStyle, QStyleOptionSlider, QAbstractButton, QShortcut, QInputDialog, QSystemTrayIcon
+    QLayout, QStyle, QStyleOptionSlider, QAbstractButton, QInputDialog, QSystemTrayIcon
 )
-from PyQt5.QtGui import QFont, QFontMetrics, QIcon, QPixmap, QPainter, QColor, QSyntaxHighlighter, QTextCharFormat, QPen, QPainterPath, QDesktopServices, QImage, QCursor, QConicalGradient, QBrush, QLinearGradient, QKeySequence
-from PyQt5.QtSvg import QSvgRenderer
-from PyQt5.QtCore import QTimer, Qt, QObject, QThread, pyqtSignal, pyqtProperty, QByteArray, QSize, QPropertyAnimation, QEasingCurve, QParallelAnimationGroup, QRect, QRectF, QPoint, QElapsedTimer, QUrl, QBuffer, QIODevice, QPointF, QEventLoop, QProcess, QVariantAnimation
-from PyQt5 import sip
+from PySide6.QtGui import QFont, QFontMetrics, QIcon, QPixmap, QPainter, QColor, QSyntaxHighlighter, QTextCharFormat, QPen, QPainterPath, QDesktopServices, QImage, QCursor, QConicalGradient, QBrush, QLinearGradient, QKeySequence, QShortcut
+from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtCore import QTimer, Qt, QObject, QThread, Signal, Property, QByteArray, QSize, QPropertyAnimation, QEasingCurve, QParallelAnimationGroup, QRect, QRectF, QPoint, QElapsedTimer, QUrl, QBuffer, QIODevice, QPointF, QEventLoop, QProcess, QVariantAnimation, QEvent
+import shiboken6
+
+
+def _qt_deleted(obj):
+    """True once the C++ side of a Qt object is gone."""
+    return not shiboken6.isValid(obj)
+
 # ===================== LUCIDE SVG EMBEDDED LIBRARY =====================
 # All icons are embedded here as strings — no external files needed.
 # Lucide Icons — ISC License — https://lucide.dev
@@ -180,6 +186,21 @@ class SvgButton(QPushButton):
         self._icon_color = color
         self._refresh_icon()
 
+    def set_hover_color(self, hover: str, base: str):
+        """Under the mouse the icon turns `hover`, but only while it shows `base`
+        (a coloured state such as listening or thinking on stays as it is)."""
+        self._hover_color, self._hover_base = hover, base
+
+    def enterEvent(self, event):
+        if getattr(self, "_hover_color", None) and self.isEnabled() and self._icon_color == self._hover_base:
+            self.setIcon(_svg_icon(self._icon_name, self._icon_size, self._hover_color))
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        if getattr(self, "_hover_color", None):
+            self._refresh_icon()
+        super().leaveEvent(event)
+
 class SvgLabel(QLabel):
     """QLabel that shows only an SVG icon."""
     def __init__(self, icon_name: str, size: int = 20, color: str = "#ffffff", parent=None):
@@ -288,12 +309,11 @@ class FlowLayout(QLayout):
 
 try:
     import sounddevice as sd
-    import vosk
-    HAS_VOSK = True
 except Exception:  # ImportError, or the audio driver (PortAudio) was not found
     sd = None
-    vosk = None
-    HAS_VOSK = False
+import importlib.util as _importlib_util
+# Speech recognition (whisper.cpp): imported on the first mic press, not at startup
+HAS_WHISPER = sd is not None and _importlib_util.find_spec("pywhispercpp") is not None
 import json
 import sys
 import os
@@ -395,16 +415,17 @@ BACKENDS = {
 
 # ===================== GLOBAL STATE =====================
 MODEL_PATH       = ""
-VOSK_MODEL_PATH  = os.path.join(BASE_DIR, "models", "vosk-tr")
+WHISPER_DIR      = os.path.join(BASE_DIR, "models", "whisper")
 AUTOSAVE_PATH    = os.path.join(CHATS_DIR, "_autosave.txt")
 CONFIG_PATH      = os.path.join(CHATS_DIR, "_config.json")
 
 AI_TEMPERATURE   = 0.7
-APP_VERSION = "0.9.0 Beta"
+APP_VERSION = "0.9.1 Beta"
 MAX_TOKEN_PRESETS = [4096, 8192, 16384, 32768, 65536, 131072]
 AI_MAX_TOKENS    = 16384     # the most tokens one answer can take, thinking included
 HISTORY_ROOM     = 8192      # room for chat history reserved on top of the answer when the model opens
-COMPOSER_ICON_COLOR = "#e6e6e6"   # paperclip, microphone and brain in the message box
+COMPOSER_ICON_COLOR = "#9a9a9a"   # paperclip, microphone and brain under the message box
+COMPOSER_ICON_HOVER = "#ffffff"   # the same icons under the mouse
 GPU_MODE         = "auto"    # auto | gpu | split | cpu: where the model runs
 GPU_SHARE        = 70        # split: percentage of layers on the card
 
@@ -550,7 +571,6 @@ _EN_TEXT = {
     # Storage page
     "Yapay zekâ modelleri": "AI models",
     "Görsel modülleri (resim anlama)": "Vision modules (image understanding)",
-    "Konuşma tanıma paketleri": "Speech recognition packs",
     "Belge arama modeli": "Document search model",
     "Yarım kalan indirmeler": "Unfinished downloads",
     "NVIDIA CUDA motoru": "NVIDIA CUDA engine",
@@ -604,8 +624,6 @@ _EN_TEXT = {
     "{0} indirildi, şimdi yükleniyor.": "{0} is downloaded and loading now.",
     "İndirme başarısız": "Download failed",
     "Model yüklenemedi": "Model couldn't be loaded",
-    "{0} konuşma modeli yüklü değil. Ayarlar → Ses ve Konuşma bölümünden indirebilirsin.":
-        "The {0} speech model isn't installed. You can download it in Settings → Voice and Speech.",
     "Resim eklenemedi": "Image couldn't be added",
     "Resim eklenemedi: {0}": "Image couldn't be added: {0}",
     "{0} indirilemedi": "{0} couldn't be downloaded",
@@ -651,8 +669,8 @@ _EN_TEXT = {
     "PDF, Word, kod dosyası ya da resim ekle, model cevabı bunlara bakarak verir. Dosyaları kutuya sürükleyip bırakabilirsin de.":
         "Add a PDF, Word or code file, or an image, and the model answers using it. You can also drag files into the box.",
     "Sesle yaz": "Type with your voice",
-    "Konuş, söylediklerin yazıya dönsün. İlk kullanımda küçük bir dil paketi indirilir.":
-        "Speak and your words turn into text. A small language pack is downloaded the first time.",
+    "Konuş, söylediklerin yazıya dönsün. Sustuğunda kendiliğinden durur; hangi dilde konuştuğunu da kendisi anlar.":
+        "Speak and your words turn into text. It stops by itself when you go quiet and works out which language you speak.",
     "Düşünme modu": "Thinking mode",
     "Açıkken model cevaplamadan önce düşünür: zor sorularda daha iyi, ama daha yavaş. Düğme renklenince açıktır.":
         "When on, the model thinks before it answers: better on hard questions, but slower. It is on when the button is coloured.",
@@ -689,6 +707,9 @@ _EN_TEXT = {
     "Parametre": "Parameters",
     "Görev": "Task",
     "Kütüphane": "Library",
+    "Biçim": "Format",
+    "Metin üretimi": "Text generation",
+    "Resim ve metin": "Image and text",
     "AÇIK": "ON",
     "KAPALI": "OFF",
     "Mikrofon": "Microphone",
@@ -736,9 +757,6 @@ _EN_TEXT = {
     "Kullanıcı sorusu: {0}": "User question: {0}",
 
     # Voice
-    "Ses tanıma için 'vosk' ve 'sounddevice' paketleri kurulu değil.":
-        "Speech recognition needs the 'vosk' and 'sounddevice' packages.",
-    "Vosk ses modeli bulunamadı: {0}": "Vosk speech model not found: {0}",
 
     # Settings
     "  Donanım Monitörü": "  Hardware Monitor",
@@ -941,6 +959,9 @@ _EN_TEXT = {
     "ses modeli": "speech model",
     "Tamamlandı ✓": "Done ✓",
     "Yeni sohbet (Ctrl+N)": "New chat (Ctrl+N)",
+    "Sohbetleri gizle": "Hide chats",
+    "Yapay zekâ hata yapabilir. Önemli bilgileri kontrol et.": "AI can make mistakes. Check important information.",
+    "Sohbetleri göster": "Show chats",
     "Bugün": "Today",
     "Dün": "Yesterday",
     "Son 7 gün": "Previous 7 days",
@@ -998,15 +1019,31 @@ _EN_TEXT = {
     "Konuşma bitince otomatik gönder": "Auto-send when you finish speaking",
     "Söylediğin metin yazı kutusuna gelince beklemeden yapay zekaya gönderilir.":
         "What you said is sent to the AI right after it appears in the message box.",
-    "Dinleniyor… konuşabilirsin. Bitirmek için mikrofona tekrar bas.": "Listening… go ahead and speak. Press the microphone again to finish.",
+    "Dinleniyor… konuş, susunca kendiliğinden durur.": "Listening… speak, it stops by itself when you go quiet.",
+    "Yazıya dökülüyor…": "Writing it down…",
+    "Ses duyulmadı. Mikrofonun açık mı? Ayarlar → Ses ve Konuşma bölümünden test edebilirsin.":
+        "No voice was heard. Is your microphone on? You can test it in Settings → Voice and Speech.",
+    "Hangi dilde konuştuğunu kendisi anlar.": "It works out by itself which language you speak.",
+    "Sadece bu dilde konuşursan biraz daha doğru yazar.": "If you only speak this language, it writes a little more accurately.",
+    "Ses tanıma modeli yüklü değil — aşağıdan indir.": "The speech recognition model isn't installed — download it below.",
+    "Ses tanıma modelleri": "Speech recognition models",
+    "Whisper modelleri bir kez indirilir ve tamamen bilgisayarında çalışır; konuşman internete gönderilmez.":
+        "Whisper models are downloaded once and run fully on your computer; your voice is never sent to the internet.",
+    "Eski ses tanıma paketi ({0}) artık kullanılmıyor. Silinsin mi?": "The old speech pack ({0}) is no longer used. Delete it?",
+    "Eski ses paketi: {0}": "Old speech pack: {0}",
+    "En doğru yazan; ekran kartıyla hızlı çalışır": "The most accurate; fast with a graphics card",
+    "Daha hafif; ekran kartı olmayan bilgisayarlar için": "Lighter; for computers without a graphics card",
+    "{0} bilgisayarından silinecek. Emin misin?": "{0} will be deleted from your computer. Are you sure?",
+    "kullanılmıyor": "not used",
+    "Ses tanıma modeli yüklü değil. Ayarlar → Ses ve Konuşma bölümünden indirebilirsin.":
+        "The speech recognition model isn't installed. You can download it in Settings → Voice and Speech.",
+    "Ses tanıma için 'pywhispercpp' ve 'sounddevice' paketleri kurulu değil.":
+        "Speech recognition needs the 'pywhispercpp' and 'sounddevice' packages.",
+    "Ses tanıma modeli bulunamadı: {0}": "Speech recognition model not found: {0}",
+    "Mikrofon için 'sounddevice' paketi kurulu değil.": "The microphone needs the 'sounddevice' package.",
     "Dinlemeyi bitir": "Stop listening",
     "Konuşma tanıma": "Speech recognition",
     "Konuşma dili": "Speech language",
-    "Mikrofona bu dilde konuş; uygulama bu dili yazıya döker.": "Speak to the microphone in this language; the app transcribes it.",
-    "Bu dilin modeli yüklü değil — aşağıdan indir.": "No model installed for this language — download it below.",
-    "Ses tanıma modelleri": "Speech recognition models",
-    "Modeller Vosk projesinden indirilir ve tamamen bilgisayarında çalışır; konuşman internete gönderilmez.":
-        "Models are downloaded from the Vosk project and run fully on your computer; your voice is never sent to the internet.",
     "Yüklü": "Installed",
     "Yüklü değil": "Not installed",
     "Kullanılıyor": "In use",
@@ -1016,10 +1053,6 @@ _EN_TEXT = {
     "İndiriliyor… %{0}": "Downloading… {0}%",
     "Ses modeli": "Speech model",
     "Ses modeli indirilemedi:\n{0}": "Could not download the speech model:\n{0}",
-    "{0} ses modeli bilgisayarından silinecek. Emin misin?": "The {0} speech model will be deleted from your computer. Are you sure?",
-    "{0} konuşma modeli yüklü değil.\nAyarlar → Ses ve Konuşma bölümünden indirebilirsin.":
-        "The {0} speech model is not installed.\nYou can download it in Settings → Voice & Speech.",
-    "Arşivde geçersiz dosya yolu var.": "The archive contains an invalid file path.",
     "Dosya silinemedi:\n{0}": "Could not delete the file:\n{0}",
     "Arayüz dili": "Interface language",
     "Menüler ve yazılar bu dilde gösterilir": "Menus and texts are shown in this language",
@@ -1058,7 +1091,7 @@ _EN_TEXT = {
     "Henüz kaydedilmiş bir hata yok.": "No errors have been recorded yet.",
     "Yapay zeka modellerini tamamen kendi bilgisayarında çalıştıran masaüstü sohbet uygulaması. Sohbetlerin bu bilgisayarda kalır.":
         "A desktop chat app that runs AI models entirely on your own computer. Your chats stay on this computer.",
-    "llama.cpp, PyQt5, Vosk ve Lucide Icons ile geliştirildi.": "Built with llama.cpp, PyQt5, Vosk and Lucide Icons.",
+    "llama.cpp, whisper.cpp, Qt (PySide6) ve Lucide Icons ile geliştirildi.": "Built with llama.cpp, whisper.cpp, Qt (PySide6) and Lucide Icons.",
     "Yetersiz Disk Alanı": "Not Enough Disk Space",
     "Bu indirme için {0:.1f} GB gerekiyor, diskte {1:.1f} GB boş yer var.\nYer açıp tekrar dene.":
         "This download needs {0:.1f} GB, but the disk has {1:.1f} GB free.\nFree up some space and try again.",
@@ -1145,6 +1178,13 @@ _EN_TEXT = {
     "İndirme Hatası": "Download Error",
     "İndirme iptal edildi.": "Download cancelled.",
     "İndirme yarıda kesildi (eksik dosya). Tekrar dene.": "Download was interrupted (incomplete file). Please try again.",
+    "Dosya doğrulanıyor...": "Verifying file...",
+    "İndirilen dosyanın boyutu beklenenden farklı. Dosya silindi, tekrar dene.":
+        "The downloaded file is not the expected size. It was deleted, please try again.",
+    "İndirilen dosya geçerli bir model dosyası değil. Dosya silindi.":
+        "The downloaded file is not a valid model file. It was deleted.",
+    "İndirilen dosya Hugging Face'teki dosyayla eşleşmiyor (SHA256). Dosya silindi, tekrar dene.":
+        "The downloaded file does not match the one on Hugging Face (SHA256). It was deleted, please try again.",
 
     # Language names (model library language filter)
     "İngilizce": "English", "Almanca": "German", "Fransızca": "French", "İtalyanca": "Italian",
@@ -1440,79 +1480,6 @@ def build_messages_for_api(chat_history: list) -> list:
 
 # ===================== THREADS =====================
 
-class VoskExtractThread(QThread):
-    """Unpacks a downloaded Vosk .zip archive into models/vosk-<lang>."""
-    finished = pyqtSignal(str)
-    error = pyqtSignal(str)
-
-    def __init__(self, zip_path, target_dir):
-        super().__init__()
-        self.zip_path = zip_path
-        self.target_dir = target_dir
-
-    def run(self):
-        import zipfile
-        tmp = self.target_dir + "_tmp"
-        try:
-            shutil.rmtree(tmp, ignore_errors=True)
-            real_tmp = os.path.realpath(tmp)
-            with zipfile.ZipFile(self.zip_path) as z:
-                # No file in the archive may be written outside the target folder
-                for name in z.namelist():
-                    dest = os.path.realpath(os.path.join(tmp, name))
-                    if dest != real_tmp and not dest.startswith(real_tmp + os.sep):
-                        raise RuntimeError(L("Arşivde geçersiz dosya yolu var."))
-                z.extractall(tmp)
-            entries = os.listdir(tmp)
-            root = tmp
-            if len(entries) == 1 and os.path.isdir(os.path.join(tmp, entries[0])):
-                root = os.path.join(tmp, entries[0])
-            if os.path.isdir(self.target_dir):
-                shutil.rmtree(self.target_dir)
-            shutil.move(root, self.target_dir)
-            shutil.rmtree(tmp, ignore_errors=True)
-            try:
-                os.remove(self.zip_path)
-            except OSError:
-                pass
-            self.finished.emit(self.target_dir)
-        except Exception as e:
-            shutil.rmtree(tmp, ignore_errors=True)
-            self.error.emit(str(e))
-
-
-# Loaded Vosk models — so the model is not reread from disk on every mic press
-_VOSK_MODEL_CACHE = {}
-
-
-def _vosk_open_model(path):
-    """Vosk's C++ core cannot open non-ASCII paths on Windows (e.g. a localized Desktop folder).
-    Tries the Windows short (8.3) path first, then a relative path, and finally the path itself."""
-    candidates = []
-    if not path.isascii():
-        if os.name == "nt":
-            try:
-                buf = ctypes.create_unicode_buffer(1024)
-                if ctypes.windll.kernel32.GetShortPathNameW(path, buf, 1024) and buf.value.isascii():
-                    candidates.append(buf.value)
-            except Exception:
-                pass
-        try:
-            rel = os.path.relpath(path)
-            if rel.isascii():
-                candidates.append(rel)
-        except ValueError:  # on a different drive
-            pass
-    candidates.append(path)
-    last_error = None
-    for candidate in candidates:
-        try:
-            return vosk.Model(candidate)
-        except Exception as e:
-            last_error = e
-    raise last_error
-
-
 def _audio_level(raw: bytes) -> float:
     """Level of a 16-bit mono audio chunk, 0..1 (speech is ~0.3-0.8)."""
     import array
@@ -1526,8 +1493,8 @@ def _audio_level(raw: bytes) -> float:
 
 class MicLevelThread(QThread):
     """Microphone test in Settings: listens for a few seconds and emits only the sound level."""
-    level = pyqtSignal(float)
-    error = pyqtSignal(str)
+    level = Signal(float)
+    error = Signal(str)
 
     def __init__(self, device=None, seconds=8):
         super().__init__()
@@ -1541,7 +1508,7 @@ class MicLevelThread(QThread):
     def run(self):
         try:
             if sd is None:
-                raise RuntimeError(L("Ses tanıma için 'vosk' ve 'sounddevice' paketleri kurulu değil."))
+                raise RuntimeError(L("Mikrofon için 'sounddevice' paketi kurulu değil."))
             start = time.time()
             with sd.RawInputStream(samplerate=16000, blocksize=1600, dtype="int16",
                                    channels=1, device=self.device) as stream:
@@ -1553,55 +1520,163 @@ class MicLevelThread(QThread):
             self.error.emit(str(e))
 
 
-class MicThread(QThread):
-    text_ready = pyqtSignal(str)
-    error = pyqtSignal(str)
-    level = pyqtSignal(float)   # 0..1 — drives the listening effect from the voice level
-    MAX_SECONDS = 30            # do not listen forever if nobody speaks
+# Loaded speech model, so it is not reread from disk on every mic press
+_WHISPER_CACHE = {}
+_WHISPER_LOCK = threading.Lock()   # one load at a time, and nobody uses a model that is still warming up
+# Whisper looks at 30 s of sound at a time; half of that window is twice as fast and longer recordings are
+# still read to the end in steps. It must never change between runs: whisper.cpp then garbles the next result
+# (it came out half translated to English).
+_WHISPER_AUDIO_CTX = 768
 
-    def __init__(self, model_path=None, device=None):
+# What Whisper sometimes writes for silence or noise: subtitle credits it saw while training
+_WHISPER_JUNK = {
+    "altyazı m.k.", "altyazı m.k", "altyazı: m.k.", "izlediğiniz için teşekkür ederim.",
+    "izlediğiniz için teşekkürler.", "thanks for watching!", "thank you for watching.",
+    "subtitles by the amara.org community",
+}
+
+
+def _whisper_model(path):
+    with _WHISPER_LOCK:
+        model = _WHISPER_CACHE.get(path)
+        if model is None:
+            import numpy as np
+            from pywhispercpp.model import Model
+            _WHISPER_CACHE.clear()
+            model = Model(
+                path, n_threads=max(1, min(8, (os.cpu_count() or 4) - 2)),
+                # The packaged app has no console (sys.stderr is None): the library must not touch it then
+                redirect_whispercpp_logs_to=None if sys.stderr is not None else False,
+                print_progress=False, print_realtime=False, print_timestamps=False, no_context=True,
+            )
+            # The first run on a graphics card prepares its programs (up to ~10 s once per driver, then the
+            # driver keeps them); a second of silence does it here, while the user is still speaking
+            model.transcribe(np.zeros(16000, dtype=np.float32), language="auto", audio_ctx=_WHISPER_AUDIO_CTX)
+            _WHISPER_CACHE[path] = model
+        return model
+
+
+def _clean_transcript(text):
+    """Removes notes such as [Müzik] or (gülüşmeler) and the subtitle credits Whisper invents for silence."""
+    text = re.sub(r"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*", " ", text)
+    text = re.sub(r"[\u02b0-\u02ff\u1d00-\u1dbf]", "", text)   # phonetic marks it writes for plain noise
+    text = re.sub(r"\s+", " ", text).strip()
+    return "" if text.lower() in _WHISPER_JUNK else text
+
+
+class _SpeechGate:
+    """Decides from the sound level of 0.1 s blocks when someone started speaking and when they stopped.
+    The room's own noise is learned from the quietest blocks, so a fan or a loud mic does not keep it listening."""
+    MIN_LEVEL = 120.0   # RMS of 16-bit samples; quieter than this is never speech
+
+    def __init__(self, end_silence=1.2, block_seconds=0.1):
+        self.end_blocks = int(round(end_silence / block_seconds))
+        self.levels = []
+        self.started = False
+        self.first = None   # first block of speech
+        self.last = None    # last block of speech
+
+    def feed(self, rms):
+        """Takes one block's level; True once speech has started and then stayed quiet long enough."""
+        self.levels.append(rms)
+        ordered = sorted(self.levels)
+        floor = ordered[len(ordered) // 10]
+        threshold = max(floor * 3.0, self.MIN_LEVEL)
+        i = len(self.levels) - 1
+        loud = rms > threshold
+        if not self.started:
+            # Two loud blocks in a row: a click or a knock on the desk is shorter than that
+            if loud and i > 0 and self.levels[i - 1] > threshold:
+                self.started = True
+                self.first = i - 1
+                self.last = i
+            return False
+        if loud:
+            self.last = i
+        return i - self.last >= self.end_blocks
+
+
+class MicThread(QThread):
+    """Listens until the speaker stops (or the mic is pressed again), then writes it down with whisper.cpp,
+    fully on this computer."""
+    text_ready = Signal(str)
+    error = Signal(str)
+    level = Signal(float)       # 0..1 — drives the listening effect from the voice level
+    transcribing = Signal()     # listening is over, the speech is being written down
+    BLOCK = 1600                # 0.1 s at 16 kHz
+    MAX_SECONDS = 30            # do not listen forever
+    WAIT_SECONDS = 8            # nobody started speaking: give up
+    END_SILENCE = 1.2           # this much quiet after speech ends listening
+
+    def __init__(self, model_path, device=None, language="auto"):
         super().__init__()
-        self.model_path = model_path or VOSK_MODEL_PATH
+        self.model_path = model_path
         self.device = device
+        self.language = language
+        self.heard = False      # False: the mic picked up no speech at all
         self._stop = False
 
     def stop(self):
-        """Stops listening; whatever was said so far is transcribed."""
+        """Stops listening; whatever was said so far is written down."""
         self._stop = True
 
     def run(self):
         try:
-            if not HAS_VOSK:
-                raise RuntimeError(L("Ses tanıma için 'vosk' ve 'sounddevice' paketleri kurulu değil."))
-            if not os.path.isdir(self.model_path):
-                raise RuntimeError(L("Vosk ses modeli bulunamadı: {0}").format(self.model_path))
-            model = _VOSK_MODEL_CACHE.get(self.model_path)
-            if model is None:
-                model = _vosk_open_model(self.model_path)
-                _VOSK_MODEL_CACHE[self.model_path] = model
-            rec = vosk.KaldiRecognizer(model, 16000)
-            accepted = False
-            start = time.time()
-            with sd.RawInputStream(samplerate=16000, blocksize=1600, dtype="int16",
+            if not HAS_WHISPER:
+                raise RuntimeError(L("Ses tanıma için 'pywhispercpp' ve 'sounddevice' paketleri kurulu değil."))
+            if not os.path.isfile(self.model_path):
+                raise RuntimeError(L("Ses tanıma modeli bulunamadı: {0}").format(self.model_path))
+            import numpy as np
+            # The model loads while the user speaks: listening starts at once and the text comes sooner
+            loaded = {}
+
+            def _load():
+                try:
+                    loaded["model"] = _whisper_model(self.model_path)
+                except Exception as e:
+                    loaded["error"] = e
+
+            loader = threading.Thread(target=_load, daemon=True)
+            loader.start()
+            gate = _SpeechGate(self.END_SILENCE, self.BLOCK / 16000)
+            blocks = []
+            with sd.RawInputStream(samplerate=16000, blocksize=self.BLOCK, dtype="int16",
                                    channels=1, device=self.device) as stream:
-                while not self._stop and time.time() - start < self.MAX_SECONDS:
-                    data, _ = stream.read(1600)
-                    chunk = bytes(data)
-                    self.level.emit(_audio_level(chunk))
-                    if rec.AcceptWaveform(chunk):
-                        accepted = True
+                while not self._stop and len(blocks) < self.MAX_SECONDS * 10:
+                    data, _ = stream.read(self.BLOCK)
+                    chunk = np.frombuffer(bytes(data), dtype=np.int16)
+                    blocks.append(chunk)
+                    rms = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2))) if chunk.size else 0.0
+                    self.level.emit(min(1.0, (rms / 32768.0) * 8.0) ** 0.6)
+                    if gate.feed(rms):
+                        break
+                    if not gate.started and len(blocks) >= self.WAIT_SECONDS * 10:
                         break
             self.level.emit(0.0)
-            result = json.loads(rec.Result() if accepted else rec.FinalResult())
-            self.text_ready.emit(result.get("text", ""))
+            # Pressed again before the gate heard two loud blocks: still try what was recorded
+            self.heard = gate.started or (self._stop and len(blocks) >= 5)
+            if not self.heard:
+                self.text_ready.emit("")
+                return
+            self.transcribing.emit()
+            # The silence before speech is dropped; the end is kept whole, a soft last word may sit below the gate
+            first = max(0, (gate.first or 0) - 5)
+            audio = np.concatenate(blocks[first:]).astype(np.float32) / 32768.0
+            loader.join()
+            if "error" in loaded:
+                raise loaded["error"]
+            model = loaded["model"]
+            segments = model.transcribe(audio, language=self.language or "auto", audio_ctx=_WHISPER_AUDIO_CTX)
+            self.text_ready.emit(_clean_transcript(" ".join(s.text.strip() for s in segments)))
         except Exception as e:
+            self.level.emit(0.0)
             self.error.emit(str(e))
 
 
 class AIStreamingThread(QThread):
     """GGUF streaming thread — uses the model's own template through create_chat_completion."""
-    token_ready = pyqtSignal(str)
-    finished    = pyqtSignal()
+    token_ready = Signal(str)
+    done        = Signal()    # not "finished": QThread's own finished() would call the slot twice
 
     MAX_CONTINUES = 3       # how many times an answer that hit the limit is continued at most
     TAIL_CHARS = 6000       # the last part handed back to the model when continuing (about 2K tokens)
@@ -1698,13 +1773,13 @@ class AIStreamingThread(QThread):
             self.error = str(e)
         finally:
             llm.chat_handler = previous_handler
-        self.finished.emit()
+        self.done.emit()
 
 
 class APICallThread(QThread):
     """Thread for the local Ollama server."""
-    result_ready = pyqtSignal(str)
-    error_ready  = pyqtSignal(str)
+    result_ready = Signal(str)
+    error_ready  = Signal(str)
 
     def __init__(self, backend_name: str, messages: list, model: str,
                  base_url: str, temperature: float, max_tokens: int):
@@ -1881,8 +1956,8 @@ def _device_label(model):
 
 
 class ModelLoadThread(QThread):
-    finished = pyqtSignal(object)
-    error    = pyqtSignal(str)
+    finished = Signal(object)
+    error    = Signal(str)
     def __init__(self, model_path):
         super().__init__()
         self.model_path = model_path
@@ -1920,6 +1995,13 @@ class ModelLoadThread(QThread):
         self.error.emit(failure)
 
 
+def _safe_chat_title(text):
+    """A chat title that is also a valid Windows file name. Apostrophes stay ("Rust'ı", "İstanbul'a"):
+    dropping them reads like a spelling mistake in Turkish."""
+    keep = " _-'’,()&+!"
+    return "".join(c for c in text if c.isalnum() or c in keep).strip()[:80].strip()
+
+
 UPDATE_REPO = "DeskLLM/DeskLLM"
 UPDATE_RELEASES_URL = f"https://github.com/{UPDATE_REPO}/releases"
 
@@ -1939,8 +2021,8 @@ def _version_key(text):
 class UpdateCheckThread(QObject):
     """Asks GitHub for the newest release. Nothing about the computer is sent; offline it stays silent.
     A daemon thread rather than a QThread: closing the app mid-request must not abort it."""
-    found = pyqtSignal(str, str)    # version, release page
-    done = pyqtSignal(bool)         # True when GitHub answered (newer version or not)
+    found = Signal(str, str)    # version, release page
+    done = Signal(bool)         # True when GitHub answered (newer version or not)
 
     def __init__(self):
         super().__init__()
@@ -1984,11 +2066,31 @@ class UpdateCheckThread(QObject):
             self.done.emit(False)
 
 
-class HfModelInfoThread(QThread):
+class _PyWorker(QObject):
+    """run() on a plain Python thread; its signals still reach the UI thread queued.
+    For short jobs started one after another: with PySide6, creating a QThread while another
+    one is finishing crashed the app now and then (the model library starts hundreds of them)."""
+
+    def start(self):
+        self._worker = threading.Thread(target=self._safe_run, daemon=True)
+        self._worker.start()
+
+    def isRunning(self):
+        worker = getattr(self, "_worker", None)
+        return worker is not None and worker.is_alive()
+
+    def _safe_run(self):
+        try:
+            self.run()
+        except RuntimeError:
+            pass    # the object was deleted while the app was closing
+
+
+class HfModelInfoThread(_PyWorker):
     """Fetches a Hugging Face repo's real download count, likes and update date
     from the public HF API."""
-    finished = pyqtSignal(str, dict)
-    error    = pyqtSignal(str, str)
+    finished = Signal(str, dict)
+    error    = Signal(str, str)
 
     def __init__(self, repo_id: str):
         super().__init__()
@@ -2032,10 +2134,10 @@ class HfModelInfoThread(QThread):
             self.error.emit(self.repo_id, str(e))
 
 
-class HfReadmeThread(QThread):
+class HfReadmeThread(_PyWorker):
     """Fetches a Hugging Face repo's README.md as raw text."""
-    finished = pyqtSignal(str, str)
-    error    = pyqtSignal(str, str)
+    finished = Signal(str, str)
+    error    = Signal(str, str)
 
     def __init__(self, repo_id: str):
         super().__init__()
@@ -2066,12 +2168,59 @@ def _fmt_progress(done, total):
     return f"{done / 1000 ** 2:.0f} / {total / 1000 ** 2:.0f} MB"
 
 
+def _os_label():
+    """"Windows 11" on Windows 11: platform.release() says "10" there too, only the build number differs."""
+    name = f"{platform.system()} {platform.release()}".strip()
+    try:
+        if platform.system() == "Windows" and platform.release() == "10" and sys.getwindowsversion().build >= 22000:
+            return "Windows 11"
+    except Exception:
+        pass
+    return name
+
+
+def _hf_file_info(url):
+    """(sha256, size) Hugging Face publishes for a .../resolve/<rev>/<path> file, or (None, None)
+    when the URL is not a Hugging Face file or the site cannot be reached."""
+    import urllib.parse
+    m = re.match(r"https://huggingface\.co/([^/]+/[^/]+)/resolve/([^/]+)/(.+)$", url or "")
+    if not m:
+        return None, None
+    import urllib.error
+    repo, rev, path = m.group(1), m.group(2), urllib.parse.unquote(m.group(3).split("?")[0])
+    api = f"https://huggingface.co/api/models/{repo}/paths-info/{rev}"
+    try:
+        for _ in range(3):  # a renamed repo answers with a redirect, which urllib does not follow for POST
+            req = urllib.request.Request(api, data=urllib.parse.urlencode({"paths": path}).encode(),
+                                         headers={"User-Agent": "DeskLLM"})
+            try:
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    items = json.loads(r.read())
+                break
+            except urllib.error.HTTPError as e:
+                where = e.headers.get("Location") if e.code in (301, 302, 307, 308) else None
+                if not where:
+                    raise
+                api = urllib.parse.urljoin(api, where)
+        else:
+            return None, None
+        item = next(i for i in items if i.get("path") == path)
+        lfs = item.get("lfs") or {}
+        sha = str(lfs.get("oid") or "").lower()
+        size = int(lfs.get("size") or item.get("size") or 0)
+        return (sha if re.fullmatch(r"[0-9a-f]{64}", sha) else None), (size or None)
+    except Exception:
+        return None, None
+
+
 class ModelDownloadThread(QThread):
     """Downloads a GGUF model from Hugging Face, with resume support.
-    Data collects in a .part file and only gets its real name when done, so a partial file is never taken for a model."""
-    progress   = pyqtSignal(object, object)  # int is 32-bit: sizes above 2 GB overflow
-    finished   = pyqtSignal(str)
-    error      = pyqtSignal(str)
+    Data collects in a .part file and only gets its real name when done, so a partial file is never taken for a model.
+    Before the rename the file is checked: size and SHA256 against what Hugging Face publishes, and the GGUF header."""
+    progress   = Signal(object, object)  # int is 32-bit: sizes above 2 GB overflow
+    finished   = Signal(str)
+    error      = Signal(str)
+    status     = Signal(str)             # a short line for the progress label ("Verifying...")
 
     def __init__(self, url: str, dest_path: str):
         super().__init__()
@@ -2080,6 +2229,8 @@ class ModelDownloadThread(QThread):
         self.part_path  = dest_path + ".part"
         self._cancelled = False
         self._resp      = None  # active response — cancel() closes the socket through this
+        self._sha256    = None  # expected hash, from Hugging Face
+        self._size      = None  # expected size, from Hugging Face
 
     def cancel(self):
         self._cancelled = True
@@ -2097,7 +2248,35 @@ class ModelDownloadThread(QThread):
         except Exception:
             pass
 
+    def _problem(self):
+        """None when the finished file checks out, otherwise a sentence for the user."""
+        if self._size and os.path.getsize(self.part_path) != self._size:
+            return L("İndirilen dosyanın boyutu beklenenden farklı. Dosya silindi, tekrar dene.")
+        if self.dest_path.lower().endswith(".gguf"):
+            with open(self.part_path, "rb") as f:
+                if f.read(4) != b"GGUF":
+                    return L("İndirilen dosya geçerli bir model dosyası değil. Dosya silindi.")
+        if self._sha256:
+            self.status.emit(L("Dosya doğrulanıyor..."))
+            digest = hashlib.sha256()
+            with open(self.part_path, "rb") as f:
+                while not self._cancelled:
+                    block = f.read(8 * 1024 * 1024)
+                    if not block:
+                        break
+                    digest.update(block)
+            if self._cancelled:
+                return L("İndirme iptal edildi.")
+            if digest.hexdigest() != self._sha256:
+                return L("İndirilen dosya Hugging Face'teki dosyayla eşleşmiyor (SHA256). Dosya silindi, tekrar dene.")
+        return None
+
     def _complete(self):
+        problem = self._problem()
+        if problem:
+            self._cleanup()     # a damaged or swapped file must not stay as a resumable .part
+            self.error.emit(problem)
+            return
         os.replace(self.part_path, self.dest_path)
         self.finished.emit(self.dest_path)
 
@@ -2108,7 +2287,7 @@ class ModelDownloadThread(QThread):
             if dest_dir:
                 os.makedirs(dest_dir, exist_ok=True)
 
-            # 1. Get the total size with HEAD
+            # 1. Get the total size with HEAD, and the published hash and size from Hugging Face
             total = 0
             try:
                 head_req = urllib.request.Request(self.url, method="HEAD")
@@ -2118,6 +2297,9 @@ class ModelDownloadThread(QThread):
                         total = int(cl)
             except Exception:
                 pass
+            self._sha256, self._size = _hf_file_info(self.url)
+            if self._size:
+                total = self._size
 
             # 2. Resume check
             existing = 0
@@ -2198,7 +2380,7 @@ class ModelDownloadThread(QThread):
 
 class OllamaModelFetchThread(QThread):
     """Fetches the installed models from Ollama."""
-    models_ready = pyqtSignal(list)
+    models_ready = Signal(list)
     def __init__(self, base_url):
         super().__init__()
         self.base_url = base_url
@@ -2894,7 +3076,7 @@ def read_file_text(path: str) -> str:
 
 
 class AttachedFileChip(QWidget):
-    removed = pyqtSignal()
+    removed = Signal()
     def __init__(self, filename: str, parent=None, removable: bool = True):
         super().__init__(parent)
         self.setFixedHeight(52)
@@ -3017,7 +3199,7 @@ class SliderTickLabels(QWidget):
             b.move(x, (self.height() - b.height()) // 2)
 
     def eventFilter(self, obj, event):
-        if obj is self._slider and event.type() in (event.Resize, event.Show):
+        if obj is self._slider and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
             QTimer.singleShot(0, self._reposition)
         return False
 
@@ -3061,7 +3243,7 @@ class SpeechReader(QObject):
     """Reads text with Windows' offline voices. Classic SAPI voices (e.g. Zira) are listed together
     with the newer 'OneCore' voices (e.g. Turkish Tolga). Runs on the main thread;
     Speak is called asynchronously and its end is polled with a timer."""
-    finished = pyqtSignal()
+    finished = Signal()
     _CATEGORIES = (r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices",
                    r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech_OneCore\Voices")
     _LANG_IDS = {"tr": {"41f"}, "en": {"409", "809", "c09", "1009", "4009", "1809", "2009"}}
@@ -3200,7 +3382,7 @@ class WelcomeTitle(QWidget):
         self._reveal = v
         self.update()
 
-    reveal = pyqtProperty(float, _get_reveal, _set_reveal)
+    reveal = Property(float, _get_reveal, _set_reveal)
 
     def _get_shine(self):
         return self._shine
@@ -3209,7 +3391,7 @@ class WelcomeTitle(QWidget):
         self._shine = v
         self.update()
 
-    shine = pyqtProperty(float, _get_shine, _set_shine)
+    shine = Property(float, _get_shine, _set_shine)
 
     # ── QLabel-like interface ──
     def setText(self, text):
@@ -3281,7 +3463,7 @@ class WelcomeTitle(QWidget):
     def _greeting_font(self):
         f = QFont(self.font())
         f.setPointSizeF(max(9.0, self.font().pointSizeF() * 0.46))
-        f.setWeight(QFont.DemiBold)
+        f.setWeight(QFont.Weight.DemiBold)
         f.setLetterSpacing(QFont.PercentageSpacing, 104)
         return f
 
@@ -3467,7 +3649,7 @@ class ToggleSwitch(QAbstractButton):
         self._offset = value
         self.update()
 
-    offset = pyqtProperty(float, _get_offset, _set_offset)
+    offset = Property(float, _get_offset, _set_offset)
 
     def _animate_to(self, checked):
         self._anim.stop()
@@ -3622,9 +3804,9 @@ class ThinkingHeader(QAbstractButton):
         self._reveal = value
         self.update()
 
-    arrow = pyqtProperty(float, _get_arrow, _set_arrow)
-    glow = pyqtProperty(float, _get_glow, _set_glow)
-    reveal = pyqtProperty(float, _get_reveal, _set_reveal)
+    arrow = Property(float, _get_arrow, _set_arrow)
+    glow = Property(float, _get_glow, _set_glow)
+    reveal = Property(float, _get_reveal, _set_reveal)
 
     def _animate(self, anim, value):
         if not self.animations_enabled:
@@ -3764,10 +3946,10 @@ class ThinkingPanel(QWidget):
 
 
 class MessageBubble(QWidget):
-    regenerate_requested = pyqtSignal()
-    delete_requested     = pyqtSignal()
-    speak_requested      = pyqtSignal()
-    edit_confirmed       = pyqtSignal(str)
+    regenerate_requested = Signal()
+    delete_requested     = Signal()
+    speak_requested      = Signal()
+    edit_confirmed       = Signal(str)
 
     def __init__(self, text, sender, parent=None):
         super().__init__(parent)
@@ -3963,7 +4145,7 @@ class MessageBubble(QWidget):
         self._content_widget.setVisible(not waiting)
         self._action_bar.setVisible(not waiting)
         panel = self._thinking_panel
-        if panel is not None and sip.isdeleted(panel):
+        if panel is not None and _qt_deleted(panel):
             panel = None
         if not text and not active:
             if panel is not None:
@@ -3986,7 +4168,7 @@ class MessageBubble(QWidget):
     def set_sources(self, sources):
         """Document sections the answer relies on when chatting with documents; a click opens the document."""
         old = getattr(self, "_sources_widget", None)
-        if old is not None and not sip.isdeleted(old):
+        if old is not None and not _qt_deleted(old):
             old.setParent(None)
         self._sources_widget = None
         if not sources:
@@ -4245,7 +4427,7 @@ class MessageBubble(QWidget):
 
     def set_speaking(self, on):
         btn = getattr(self, "_speak_btn", None)
-        if btn is None or sip.isdeleted(btn):
+        if btn is None or _qt_deleted(btn):
             return
         if on:
             btn.set_icon("square", SETTINGS_ACCENT)
@@ -4831,8 +5013,8 @@ def _embed_normalized(embedder, text):
 
 class EmbedLoadThread(QThread):
     """Loads the small embedding model for document search in the background (on the CPU; the graphics card stays with the chat model)."""
-    finished = pyqtSignal(object)
-    error = pyqtSignal(str)
+    finished = Signal(object)
+    error = Signal(str)
 
     def run(self):
         try:
@@ -4845,9 +5027,9 @@ class EmbedLoadThread(QThread):
 
 class DocIndexThread(QThread):
     """Reads documents, splits them into chunks and (with an embedding model) turns the chunks into vectors."""
-    progress = pyqtSignal(str, int, int)    # path, chunks done, total chunks
-    doc_ready = pyqtSignal(object)
-    doc_failed = pyqtSignal(str, str)
+    progress = Signal(str, int, int)    # path, chunks done, total chunks
+    doc_ready = Signal(object)
+    doc_failed = Signal(str, str)
 
     def __init__(self, paths, embedder=None, lock=None):
         super().__init__()
@@ -4904,7 +5086,7 @@ class DocIndexThread(QThread):
 
 class AttachedImageChip(QWidget):
     """Image waiting to be sent, above the message box."""
-    removed = pyqtSignal()
+    removed = Signal()
 
     def __init__(self, image_path, parent=None):
         super().__init__(parent)
@@ -4939,8 +5121,8 @@ class AttachedImageChip(QWidget):
 class DocChip(QWidget):
     """The chat's documents (one summary card): document count, preparation state; a click opens the management menu.
     Unlike images, documents stay after sending and remain a source for questions throughout the chat."""
-    clicked = pyqtSignal()
-    remove_all = pyqtSignal()
+    clicked = Signal()
+    remove_all = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -4993,9 +5175,15 @@ class DocChip(QWidget):
 class ComposerInput(QTextEdit):
     """Multi-line message box — Enter sends, Shift+Enter starts a new line.
     Pasted images (Ctrl+V) and dragged files also come in here as attachments."""
-    enterPressed = pyqtSignal()
-    imagesPasted = pyqtSignal(list)
-    filesDropped = pyqtSignal(list)
+    enterPressed = Signal()
+    imagesPasted = Signal(list)
+    filesDropped = Signal(list)
+    widthChanged = Signal()     # line wrapping, and so the box layout, depends on the width
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self.widthChanged.emit()
 
     def canInsertFromMimeData(self, source):
         return source.hasImage() or source.hasUrls() or super().canInsertFromMimeData(source)
@@ -5023,7 +5211,7 @@ class ComposerInput(QTextEdit):
 
 class NoticeCard(QFrame):
     """In-app notice instead of a pop-up window: icon, message, optional action button; closes itself."""
-    closed = pyqtSignal(object)
+    closed = Signal(object)
     KINDS = {"error": ("x-circle", "#f87171"), "warning": ("alert-triangle", "#fbbf24"),
              "info": ("info", "#8ab4ff"), "success": ("check", "#4ade80")}
 
@@ -5076,7 +5264,7 @@ class NoticeCard(QFrame):
             QTimer.singleShot(int(seconds * 1000), self.dismiss)
 
     def dismiss(self):
-        if self._closed or sip.isdeleted(self):
+        if self._closed or _qt_deleted(self):
             return
         self._closed = True
         self.hide()
@@ -5223,7 +5411,7 @@ class GuideTour(QWidget):
         self._on_done(completed)
 
     def eventFilter(self, obj, event):
-        if obj is self._window and event.type() == event.Resize:
+        if obj is self._window and event.type() == QEvent.Type.Resize:
             self.setGeometry(self._window.rect())
             QTimer.singleShot(0, lambda: self._show_step(animate=False))
         return False
@@ -5308,8 +5496,14 @@ class ChatApp(QWidget):
         self._current_accent_name = "Mavi"
         self._font_size           = 13
         self._current_lang        = "🇬🇧 English"
-        self._voice_lang          = "en"   # language spoken into / recognized from the microphone
-        self._voice_downloads     = {}     # language -> voice model download in progress
+        self._voice_lang          = "auto" # language spoken into the microphone; "auto": Whisper finds it
+        self._voice_downloads     = {}     # speech model id -> its download in progress
+        self._whisper_choice      = "turbo"  # speech model the user picked (see _WHISPER_MODELS)
+        self._saved_chats_collapsed = False  # saved chat list hidden in the sidebar
+        self._whisper_idle_timer  = QTimer(self)
+        self._whisper_idle_timer.setSingleShot(True)
+        self._whisper_idle_timer.setInterval(120_000)
+        self._whisper_idle_timer.timeout.connect(self._release_whisper)
         self._mic_device          = ""     # if empty, the system's default microphone
         self._voice_auto_send     = False  # send the message automatically when speech ends
         self._tts_lang_mode       = "auto" # read-aloud language: auto / tr / en
@@ -5398,13 +5592,16 @@ class ChatApp(QWidget):
         # Brand
         brand = QHBoxLayout()
         brand.setContentsMargins(6, 0, 4, 12)
-        brand.setSpacing(10)
+        brand.setSpacing(14)
         brand_logo = QLabel()
-        brand_logo.setFixedSize(32, 32)
+        brand_logo.setFixedSize(40, 40)
         brand_logo.setStyleSheet("background:transparent;")
         logo_pix = QPixmap(os.path.join(BASE_DIR, "assets", "deskllm.png"))
         if not logo_pix.isNull():
-            brand_logo.setPixmap(logo_pix.scaled(32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            # Drawn at twice the size: stays sharp on high-resolution screens
+            logo_pix = logo_pix.scaled(80, 80, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            logo_pix.setDevicePixelRatio(2.0)
+            brand_logo.setPixmap(logo_pix)
         brand.addWidget(brand_logo)
         brand_col = QVBoxLayout()
         brand_col.setSpacing(0)
@@ -5415,23 +5612,22 @@ class ChatApp(QWidget):
         brand.addStretch()
         left_layout.addLayout(brand)
 
-        # New chat — primary button
+        # New chat: the same plain look as the other sidebar actions
         self.new_chat_button = SvgButton("plus", T("new_chat"), icon_size=16, icon_color="#ffffff")
         self.new_chat_button.clicked.connect(self.new_chat)
         self.new_chat_button.setCursor(Qt.PointingHandCursor)
-        self.new_chat_button.setFixedHeight(40)
+        self.new_chat_button.setFixedHeight(38)
         self.new_chat_button.setToolTip(L("Yeni sohbet (Ctrl+N)"))
         left_layout.addWidget(self.new_chat_button)
-        left_layout.addSpacing(6)
 
-        self.recommendations_button = SvgButton("download", "", icon_size=16, icon_color="#9a9a9a")
+        self.recommendations_button = SvgButton("download", "", icon_size=16, icon_color="#ffffff")
         self.recommendations_button.clicked.connect(self.toggle_recommendations)
         self.recommendations_button.setCursor(Qt.PointingHandCursor)
         self.recommendations_button.setText(self._recommendations_text("sidebar"))
         self.recommendations_button.setFixedHeight(38)
         left_layout.addWidget(self.recommendations_button)
 
-        self.save_chat_button = SvgButton("save", T("save_chat"), icon_size=16, icon_color="#9a9a9a")
+        self.save_chat_button = SvgButton("save", T("save_chat"), icon_size=16, icon_color="#ffffff")
         self.save_chat_button.clicked.connect(self.save_chat)
         self.save_chat_button.setCursor(Qt.PointingHandCursor)
         self.save_chat_button.setFixedHeight(38)
@@ -5468,17 +5664,29 @@ class ChatApp(QWidget):
         left_layout.addWidget(self.search_input)
 
         saved_head = QHBoxLayout()
-        saved_head.setContentsMargins(8, 12, 6, 2)
+        saved_head.setContentsMargins(8, 12, 2, 2)
+        saved_head.setSpacing(6)
         self.saved_label = QLabel(T("saved_chats"))
-        self.saved_label.setStyleSheet("color:#9a9a9a;font-size:11px;font-weight:bold;background:transparent;")
+        self.saved_label.setStyleSheet("color:#ffffff;font-size:11px;font-weight:bold;background:transparent;")
         saved_head.addWidget(self.saved_label)
         saved_head.addStretch()
         self._saved_count_lbl = QLabel("")
         self._saved_count_lbl.setStyleSheet(
-            "color:#9a9a9a;background:rgba(255,255,255,0.06);border-radius:8px;padding:1px 7px;"
+            "color:#ffffff;background:rgba(255,255,255,0.08);border-radius:8px;padding:1px 7px;"
             "font-size:10px;font-weight:bold;"
         )
         saved_head.addWidget(self._saved_count_lbl)
+        # Hides / shows the whole saved chat list
+        self._saved_toggle_btn = SvgButton("chevron-down", icon_size=13, icon_color="#ffffff")
+        self._saved_toggle_btn.setFixedSize(24, 24)
+        self._saved_toggle_btn.setCursor(Qt.PointingHandCursor)
+        self._saved_toggle_btn.setFocusPolicy(Qt.NoFocus)
+        self._saved_toggle_btn.setStyleSheet(
+            "QPushButton{background:transparent;border:none;border-radius:7px;}"
+            "QPushButton:hover{background:rgba(255,255,255,0.08);}"
+        )
+        self._saved_toggle_btn.clicked.connect(lambda: self._set_saved_chats_collapsed(not self._saved_chats_collapsed))
+        saved_head.addWidget(self._saved_toggle_btn)
         left_layout.addLayout(saved_head)
 
         self.saved_list_widget = QWidget()
@@ -6054,18 +6262,21 @@ class ChatApp(QWidget):
         self.mic_button.setFixedSize(40, 40)
         self.mic_button.clicked.connect(self.start_mic)
         self.mic_button.setStyleSheet("background:transparent;border:none;border-radius:20px;")
+        self.mic_button.set_hover_color(COMPOSER_ICON_HOVER, COMPOSER_ICON_COLOR)
 
         self.think_button = SvgButton("brain", icon_size=20, icon_color="#3b82f6")
         self.think_button.setFixedSize(40, 40)
         self.think_button.setCursor(Qt.PointingHandCursor)
         self.think_button.clicked.connect(self._toggle_thinking)
         self.think_button.setStyleSheet("background:transparent;border:none;border-radius:20px;")
+        self.think_button.set_hover_color(COMPOSER_ICON_HOVER, COMPOSER_ICON_COLOR)
 
         self.plus_button = SvgButton("paperclip", icon_size=20, icon_color=COMPOSER_ICON_COLOR)
         self.plus_button.setFixedSize(40, 40)
         self.plus_button.clicked.connect(self.on_plus_clicked)
         self.plus_button.setToolTip(L("Dosya veya resim ekle (ekran görüntüsünü Ctrl+V ile de yapıştırabilirsin)"))
         self.plus_button.setStyleSheet("background:transparent;border:none;border-radius:20px;")
+        self.plus_button.set_hover_color(COMPOSER_ICON_HOVER, COMPOSER_ICON_COLOR)
 
         self.input = ComposerInput()
         self.input.imagesPasted.connect(self._attach_qimages)
@@ -6079,6 +6290,9 @@ class ChatApp(QWidget):
         self.input.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.input.enterPressed.connect(self._on_composer_enter)
         self.input.textChanged.connect(self._adjust_composer_input_height)
+        # At startup the box is measured before it has its real width and the empty input passed
+        # for multi-line: icons and text sat at the bottom until the first keystroke.
+        self.input.widthChanged.connect(lambda: QTimer.singleShot(0, self._adjust_composer_input_height))
         self.input.textChanged.connect(self._update_composer_halo)
         self.input.setMinimumHeight(48)
         self.input.setStyleSheet("background:transparent;border:none;padding:0 6px 0 2px;color:white;font-size:14px;")
@@ -6091,9 +6305,10 @@ class ChatApp(QWidget):
         self.input_shell = QWidget()
         self.input_shell.setStyleSheet("background:transparent;")
         self.input_shell.setFixedWidth(700)
-        self.input_layout = QHBoxLayout(self.input_shell)
+        # The message box, and under it (outside the box) the row of buttons and the model picker
+        self.input_layout = QVBoxLayout(self.input_shell)
         self.input_layout.setContentsMargins(0, 0, 0, 0)
-        self.input_layout.setSpacing(10)
+        self.input_layout.setSpacing(4)
 
         self.composer_box = QFrame()
         self.composer_box.setMinimumHeight(56)
@@ -6105,7 +6320,8 @@ class ChatApp(QWidget):
         self.bottom_composer_wrap = QWidget()
         self.bottom_composer_wrap.setStyleSheet("background:transparent;")
         self.bottom_composer_layout = QVBoxLayout(self.bottom_composer_wrap)
-        self.bottom_composer_layout.setContentsMargins(16, 4, 16, 30)  # bottom space: room for the listening glow
+        # Little room at the bottom: the button row under the box already leaves space for the listening glow
+        self.bottom_composer_layout.setContentsMargins(16, 4, 16, 8)
         self.bottom_composer_layout.setSpacing(8)
 
         main_layout.addWidget(self.content, 1)
@@ -6159,7 +6375,7 @@ class ChatApp(QWidget):
         thread.done.connect(lambda ok, m=manual: self._on_update_checked(ok, m))
         self._update_thread = thread
         btn = getattr(self, "about_update_btn", None)
-        if manual and btn is not None and not sip.isdeleted(btn):
+        if manual and btn is not None and not _qt_deleted(btn):
             btn.setText(L("Denetleniyor…"))
             btn.setEnabled(False)
         thread.start()
@@ -6175,7 +6391,7 @@ class ChatApp(QWidget):
             self._last_update_check = time.time()
             self._save_config()
         btn = getattr(self, "about_update_btn", None)
-        if btn is not None and not sip.isdeleted(btn):
+        if btn is not None and not _qt_deleted(btn):
             btn.setText(L("Güncellemeleri Denetle"))
             btn.setEnabled(True)
         if manual and not self._update_found:
@@ -6195,7 +6411,7 @@ class ChatApp(QWidget):
             box_lay = QVBoxLayout(self._notice_box)
             box_lay.setContentsMargins(0, 0, 0, 0)
             box_lay.setSpacing(8)
-        cards = [c for c in self._notices if not sip.isdeleted(c)]
+        cards = [c for c in self._notices if not _qt_deleted(c)]
         if any(c.text == text for c in cards):
             return      # the same notice is already on screen
         while len(cards) >= 3:
@@ -6215,12 +6431,12 @@ class ChatApp(QWidget):
         self.notify(_friendly_error(raw), "error", title=title, detail=str(raw), action=action)
 
     def _on_notice_closed(self, card):
-        self._notices = [c for c in self._notices if c is not card and not sip.isdeleted(c)]
+        self._notices = [c for c in self._notices if c is not card and not _qt_deleted(c)]
         QTimer.singleShot(0, self._place_notices)
 
     def _place_notices(self):
         box = self._notice_box
-        if box is None or sip.isdeleted(box):
+        if box is None or _qt_deleted(box):
             return
         if not self._notices:
             box.hide()
@@ -6256,7 +6472,7 @@ class ChatApp(QWidget):
 
     def start_tour(self):
         """A short walk through the main parts: shown once on the first start, again from Settings."""
-        if self._tour is not None and not sip.isdeleted(self._tour):
+        if self._tour is not None and not _qt_deleted(self._tour):
             return
         if self._settings_open or self._recommendations_open:
             self._settings_open = False
@@ -6271,11 +6487,11 @@ class ChatApp(QWidget):
             (self.sidebar_model_card, L("Model durumu"),
              L("Yüklü model burada görünür. Tıklayınca modeli değiştirebilir ya da bilgisayarındaki bir modeli açabilirsin."), "right"),
             (self.composer_box, L("Mesaj kutusu"),
-             L("Sorunu buraya yaz. Enter gönderir, Shift+Enter yeni satıra geçer."), "below"),
+             L("Sorunu buraya yaz. Enter gönderir, Shift+Enter yeni satıra geçer."), "above"),   # below it sit the buttons
             (self.plus_button, L("Dosya ve resim ekle"),
              L("PDF, Word, kod dosyası ya da resim ekle, model cevabı bunlara bakarak verir. Dosyaları kutuya sürükleyip bırakabilirsin de."), "below"),
             (self.mic_button, L("Sesle yaz"),
-             L("Konuş, söylediklerin yazıya dönsün. İlk kullanımda küçük bir dil paketi indirilir."), "below"),
+             L("Konuş, söylediklerin yazıya dönsün. Sustuğunda kendiliğinden durur; hangi dilde konuştuğunu da kendisi anlar."), "below"),
             (self.think_button, L("Düşünme modu"),
              L("Açıkken model cevaplamadan önce düşünür: zor sorularda daha iyi, ama daha yavaş. Düğme renklenince açıktır."), "below"),
             (self.new_chat_button, L("Yeni sohbet"),
@@ -6416,17 +6632,17 @@ class ChatApp(QWidget):
         return card, lay
 
     def _version_info(self):
-        from PyQt5.QtCore import QT_VERSION_STR
+        from PySide6.QtCore import qVersion
         engine = getattr(sys.modules.get("llama_cpp"), "__version__", "-")
         return [(L("Sürüm"), APP_VERSION), (L("Model motoru"), f"llama-cpp-python {engine}"),
                 (L("Ekran kartı desteği"), (L("Var") + (" (CUDA)" if CUDA_ACTIVE else "")) if _gpu_offload_available() else L("Yok")),
-                ("Python", platform.python_version()), ("Qt", QT_VERSION_STR),
-                (L("İşletim sistemi"), f"{platform.system()} {platform.release()}")]
+                ("Python", platform.python_version()), ("Qt", f"{qVersion()} (PySide6)"),
+                (L("İşletim sistemi"), _os_label())]
 
     def _copy_version_info(self):
         QApplication.clipboard().setText("DeskLLM\n" + "\n".join(f"{k}: {v}" for k, v in self._version_info()))
         self.about_copy_btn.setText(L("Kopyalandı!"))
-        QTimer.singleShot(2000, lambda: None if sip.isdeleted(self.about_copy_btn)
+        QTimer.singleShot(2000, lambda: None if _qt_deleted(self.about_copy_btn)
                           else self.about_copy_btn.setText(L("Sürüm Bilgisini Kopyala")))
 
     def _open_error_log(self):
@@ -6491,7 +6707,7 @@ class ChatApp(QWidget):
         help_lay.addLayout(row)
         layout.addWidget(help_card)
 
-        credits = QLabel(L("llama.cpp, PyQt5, Vosk ve Lucide Icons ile geliştirildi."))
+        credits = QLabel(L("llama.cpp, whisper.cpp, Qt (PySide6) ve Lucide Icons ile geliştirildi."))
         credits.setStyleSheet("color:#6f6f6f;font-size:11px;background:transparent;padding:0 4px;")
         layout.addWidget(credits)
         layout.addStretch()
@@ -6524,33 +6740,45 @@ class ChatApp(QWidget):
         return row
 
     # ── Voice and Speech ──
-    _VOICE_MODELS = [
-        {"lang": "tr", "label": "Türkçe",    "pkg": "vosk-model-small-tr-0.3",     "size_mb": 35},
-        {"lang": "en", "label": "İngilizce", "pkg": "vosk-model-small-en-us-0.15", "size_mb": 41},
+    # Speech recognition: Whisper (whisper.cpp) on this computer, on the graphics card when there is one
+    # (Vulkan). Each file understands every language.
+    _WHISPER_MODELS = [
+        {"id": "turbo", "label": "Whisper large-v3-turbo", "file": "ggml-large-v3-turbo-q5_0.bin", "size_mb": 547,
+         "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+         "desc": "En doğru yazan; ekran kartıyla hızlı çalışır"},
+        {"id": "small", "label": "Whisper small", "file": "ggml-small-q5_1.bin", "size_mb": 181,
+         "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
+         "desc": "Daha hafif; ekran kartı olmayan bilgisayarlar için"},
     ]
-    _VOSK_BASE_URL = "https://alphacephei.com/vosk/models/"
+    _SPEECH_LANGS = (("auto", "Otomatik"), ("tr", "Türkçe"), ("en", "İngilizce"))
 
-    def _vosk_model_dir(self, lang=None):
-        return os.path.join(BASE_DIR, "models", f"vosk-{lang or self._voice_lang}")
+    def _whisper_info(self, model_id):
+        return next(m for m in self._WHISPER_MODELS if m["id"] == model_id)
+
+    def _whisper_model_path(self, model_id):
+        return os.path.join(WHISPER_DIR, self._whisper_info(model_id)["file"])
+
+    def _whisper_installed(self, model_id):
+        return os.path.isfile(self._whisper_model_path(model_id))
+
+    def _active_whisper(self):
+        """The model the microphone uses: the chosen one, or the other one when only that is on the computer."""
+        if self._whisper_installed(self._whisper_choice):
+            return self._whisper_choice
+        return next((m["id"] for m in self._WHISPER_MODELS if self._whisper_installed(m["id"])), None)
+
+    def _whisper_ready(self):
+        return self._active_whisper() is not None
 
     @staticmethod
-    def _is_vosk_model_dir(path):
-        return (os.path.isfile(os.path.join(path, "final.mdl"))
-                or os.path.isfile(os.path.join(path, "am", "final.mdl")))
-
-    @staticmethod
-    def _dir_size_mb(path):
-        total = 0
-        for root, _, files in os.walk(path):
-            for f in files:
-                try:
-                    total += os.path.getsize(os.path.join(root, f))
-                except OSError:
-                    pass
-        return total / (1024 * 1024)
-
-    def _voice_model_info(self, lang):
-        return next(m for m in self._VOICE_MODELS if m["lang"] == lang)
+    def _old_vosk_dirs():
+        """Speech packs of the old Vosk recognizer (before 0.9.1); they are no longer used."""
+        root = os.path.join(BASE_DIR, "models")
+        try:
+            return [os.path.join(root, d) for d in sorted(os.listdir(root))
+                    if d.startswith("vosk-") and os.path.isdir(os.path.join(root, d))]
+        except OSError:
+            return []
 
     def _build_voice_settings(self, voice_layout):
         voice_layout.addWidget(self._build_tts_card())
@@ -6562,15 +6790,16 @@ class ChatApp(QWidget):
         seg_lay.setContentsMargins(3, 3, 3, 3)
         seg_lay.setSpacing(2)
         self._voice_lang_buttons = {}
-        for m in self._VOICE_MODELS:
-            b = QPushButton(L(m["label"]))
+        for key, label in self._SPEECH_LANGS:
+            b = QPushButton(L(label))
             b.setCheckable(True)
             b.setFixedHeight(28)
             b.setCursor(Qt.PointingHandCursor)
-            b.clicked.connect(lambda _, lg=m["lang"]: self._set_voice_lang(lg))
-            self._voice_lang_buttons[m["lang"]] = b
+            b.clicked.connect(lambda _, lg=key: self._set_voice_lang(lg))
+            self._voice_lang_buttons[key] = b
             seg_lay.addWidget(b)
         self._voice_lang_hint = QLabel("")
+        self._voice_lang_hint.setWordWrap(True)
         lang_lay.addWidget(self._settings_row(L("Konuşma dili"), self._voice_lang_hint, seg, first=True))
         voice_layout.addWidget(lang_card)
 
@@ -6628,7 +6857,7 @@ class ChatApp(QWidget):
         self._voice_models_lay.setContentsMargins(0, 0, 0, 0)
         self._voice_models_lay.setSpacing(0)
         models_lay.addWidget(self._voice_models_box)
-        note = QLabel(L("Modeller Vosk projesinden indirilir ve tamamen bilgisayarında çalışır; konuşman internete gönderilmez."))
+        note = QLabel(L("Whisper modelleri bir kez indirilir ve tamamen bilgisayarında çalışır; konuşman internete gönderilmez."))
         note.setWordWrap(True)
         note.setContentsMargins(0, 8, 0, 8)
         note.setStyleSheet("color:#9a9a9a;font-size:11px;background:transparent;")
@@ -6638,29 +6867,32 @@ class ChatApp(QWidget):
         self._refresh_voice_settings()
 
     def _refresh_voice_settings(self):
-        """Redraws the language buttons, hint and model list from the current state."""
-        if not hasattr(self, "_voice_models_lay") or sip.isdeleted(self._voice_models_lay):
+        """Redraws the language buttons, hint and model row from the current state."""
+        if not hasattr(self, "_voice_models_lay") or _qt_deleted(self._voice_models_lay):
             return
         for lang, b in self._voice_lang_buttons.items():
             b.setChecked(lang == self._voice_lang)
             b.setStyleSheet(self._lang_btn_style(lang == self._voice_lang))
-        if self._is_vosk_model_dir(self._vosk_model_dir()):
-            self._voice_lang_hint.setText(L("Mikrofona bu dilde konuş; uygulama bu dili yazıya döker."))
-            self._voice_lang_hint.setStyleSheet("color:#9a9a9a;font-size:11px;background:transparent;")
-        else:
-            self._voice_lang_hint.setText(L("Bu dilin modeli yüklü değil — aşağıdan indir."))
+        if not self._whisper_ready():
+            self._voice_lang_hint.setText(L("Ses tanıma modeli yüklü değil — aşağıdan indir."))
             self._voice_lang_hint.setStyleSheet("color:#fbbf24;font-size:11px;background:transparent;")
+        else:
+            self._voice_lang_hint.setText(
+                L("Hangi dilde konuştuğunu kendisi anlar.") if self._voice_lang == "auto"
+                else L("Sadece bu dilde konuşursan biraz daha doğru yazar."))
+            self._voice_lang_hint.setStyleSheet("color:#9a9a9a;font-size:11px;background:transparent;")
 
         self._clear_layout_deep(self._voice_models_lay)
-        for i, m in enumerate(self._VOICE_MODELS):
-            lang = m["lang"]
-            path = self._vosk_model_dir(lang)
-            installed = self._is_vosk_model_dir(path)
-            dl = self._voice_downloads.get(lang)
+        active = self._active_whisper()
+        for i, m in enumerate(self._WHISPER_MODELS):
+            mid = m["id"]
+            path = self._whisper_model_path(mid)
+            installed = self._whisper_installed(mid)
+            dl = self._voice_downloads.get(mid)
             if installed:
-                desc = f"{m['pkg']}  ·  {self._dir_size_mb(path):.0f} MB  ·  " + L("Yüklü")
+                desc = f"{L(m['desc'])}  ·  {self._path_size(path) / 1000 ** 2:.0f} MB  ·  " + L("Yüklü")
             else:
-                desc = f"{m['pkg']}  ·  ~{m['size_mb']} MB  ·  " + L("Yüklü değil")
+                desc = f"{L(m['desc'])}  ·  ~{m['size_mb']} MB  ·  " + L("Yüklü değil")
             ctrl = QHBoxLayout()
             ctrl.setSpacing(8)
             if dl:
@@ -6678,17 +6910,16 @@ class ChatApp(QWidget):
                 ctrl.addWidget(lbl)
                 ctrl.addWidget(bar, 0, Qt.AlignVCenter)
                 dl["bar"], dl["lbl"] = bar, lbl
-                self._update_voice_dl_widgets(lang)
-                if dl.get("stage") == "download":
-                    cancel = SvgButton("x", icon_size=13, icon_color="#9a9a9a")
-                    cancel.setFixedSize(30, 30)
-                    cancel.setCursor(Qt.PointingHandCursor)
-                    cancel.setToolTip(L("İptal"))
-                    cancel.setStyleSheet(self._SET_BTN_SECONDARY)
-                    cancel.clicked.connect(lambda _, lg=lang: self._cancel_voice_model_download(lg))
-                    ctrl.addWidget(cancel)
+                self._update_voice_dl_widgets(mid)
+                cancel = SvgButton("x", icon_size=13, icon_color="#9a9a9a")
+                cancel.setFixedSize(30, 30)
+                cancel.setCursor(Qt.PointingHandCursor)
+                cancel.setToolTip(L("İptal"))
+                cancel.setStyleSheet(self._SET_BTN_SECONDARY)
+                cancel.clicked.connect(lambda _, x=mid: self._cancel_voice_model_download(x))
+                ctrl.addWidget(cancel)
             elif installed:
-                if lang == self._voice_lang:
+                if mid == active:
                     badge = QLabel(L("Kullanılıyor"))
                     badge.setStyleSheet("color:#8ab4ff;background:rgba(59,130,246,0.16);border-radius:9px;"
                                         "padding:3px 10px;font-size:11px;font-weight:bold;")
@@ -6698,7 +6929,7 @@ class ChatApp(QWidget):
                     use_btn.setFixedHeight(32)
                     use_btn.setCursor(Qt.PointingHandCursor)
                     use_btn.setStyleSheet(self._SET_BTN_SECONDARY)
-                    use_btn.clicked.connect(lambda _, lg=lang: self._set_voice_lang(lg))
+                    use_btn.clicked.connect(lambda _, x=mid: self._set_whisper_choice(x))
                     ctrl.addWidget(use_btn)
                 del_btn = SvgButton("trash-2", icon_size=14, icon_color="#f87171")
                 del_btn.setFixedSize(32, 32)
@@ -6708,7 +6939,7 @@ class ChatApp(QWidget):
                     "QPushButton{background:transparent;border:1px solid #333333;border-radius:8px;}"
                     "QPushButton:hover{background:rgba(248,113,113,0.12);border:1px solid #f87171;}"
                 )
-                del_btn.clicked.connect(lambda _, mm=m: self._delete_voice_model(mm))
+                del_btn.clicked.connect(lambda _, x=mid: self._delete_voice_model(x))
                 ctrl.addWidget(del_btn)
             else:
                 dl_btn = SvgButton("download", L("İndir"), icon_size=14, icon_color="#ffffff")
@@ -6719,9 +6950,9 @@ class ChatApp(QWidget):
                     "padding:0 14px;font-size:12px;font-weight:bold;}"
                     "QPushButton:hover{background:#4d90ff;}"
                 )
-                dl_btn.clicked.connect(lambda _, mm=m: self._start_voice_model_download(mm))
+                dl_btn.clicked.connect(lambda _, x=mid: self._start_voice_model_download(x))
                 ctrl.addWidget(dl_btn)
-            self._voice_models_lay.addWidget(self._settings_row(L(m["label"]), desc, ctrl, first=(i == 0)))
+            self._voice_models_lay.addWidget(self._settings_row(m["label"], desc, ctrl, first=(i == 0)))
 
     # ── Read aloud ──
     _TTS_SAMPLES = {
@@ -6742,7 +6973,7 @@ class ChatApp(QWidget):
         self._speak_bubble(bubble)
 
     def _speak_bubble(self, bubble):
-        if bubble is None or sip.isdeleted(bubble):
+        if bubble is None or _qt_deleted(bubble):
             return
         if not self._tts.available():
             self.notify(L("Sesli okuma şu an yalnızca Windows'ta destekleniyor."), "info")
@@ -6765,10 +6996,10 @@ class ChatApp(QWidget):
     def _on_tts_finished(self):
         bubble = self._tts_bubble
         self._tts_bubble = None
-        if bubble is not None and not sip.isdeleted(bubble):
+        if bubble is not None and not _qt_deleted(bubble):
             bubble.set_speaking(False)
         for btn in getattr(self, "_tts_preview_buttons", {}).values():
-            if not sip.isdeleted(btn):
+            if not _qt_deleted(btn):
                 btn.setText(L("Dinle"))
                 btn.set_icon("play", "#e6e6e6")
 
@@ -6981,12 +7212,12 @@ class ChatApp(QWidget):
 
     def _on_mic_test_level(self, value):
         bar = getattr(self, "mic_test_bar", None)
-        if bar is not None and not sip.isdeleted(bar):
+        if bar is not None and not _qt_deleted(bar):
             bar.setValue(int(value * 100))
 
     def _on_mic_test_finished(self):
         btn = getattr(self, "mic_test_btn", None)
-        if btn is not None and not sip.isdeleted(btn):
+        if btn is not None and not _qt_deleted(btn):
             btn.setText(L("Test et"))
         self._on_mic_test_level(0.0)
 
@@ -6995,94 +7226,101 @@ class ChatApp(QWidget):
         self._refresh_voice_settings()
         self._flash_settings_saved(self._save_config())
 
-    def _update_voice_dl_widgets(self, lang):
-        dl = self._voice_downloads.get(lang)
-        if not dl or "bar" not in dl or sip.isdeleted(dl["bar"]):
-            return
-        if dl.get("stage") == "extract":
-            dl["bar"].setRange(0, 0)  # indeterminate progress
-            dl["lbl"].setText(L("Kuruluyor…"))
+    def _set_whisper_choice(self, model_id):
+        self._whisper_choice = model_id
+        self._release_whisper()
+        self._refresh_voice_settings()
+        self._flash_settings_saved(self._save_config())
+
+    def _release_whisper(self):
+        """Frees the speech model (about 1 GB of graphics memory for turbo) unless the mic is using it."""
+        th = getattr(self, "mic_thread", None)
+        if th is None or not th.isRunning():
+            _WHISPER_CACHE.clear()
+
+    def _update_voice_dl_widgets(self, model_id):
+        dl = self._voice_downloads.get(model_id)
+        if not dl or "bar" not in dl or _qt_deleted(dl["bar"]):
             return
         total = dl.get("total") or 1
         pct = int(dl.get("done", 0) * 100 / total)
         dl["bar"].setValue(pct)
         dl["lbl"].setText(L("İndiriliyor… %{0}").format(pct))
 
-    def _start_voice_model_download(self, m):
-        lang = m["lang"]
-        if lang in self._voice_downloads:
+    def _start_voice_model_download(self, model_id):
+        if model_id in self._voice_downloads:
             return
-        zip_path = os.path.join(BASE_DIR, "models", "_downloads", m["pkg"] + ".zip")
-        if not self._has_disk_space(zip_path, m["size_mb"] * 1024 * 1024 * 3):    # zip and its unpacked form
+        m = self._whisper_info(model_id)
+        path = self._whisper_model_path(model_id)
+        if not self._has_disk_space(path, m["size_mb"] * 1024 * 1024):
             return
-        th = ModelDownloadThread(self._VOSK_BASE_URL + m["pkg"] + ".zip", zip_path)
-        self._voice_downloads[lang] = {"thread": th, "done": 0, "total": m["size_mb"] * 1024 * 1024, "stage": "download"}
-        th.progress.connect(lambda done, total, lg=lang: self._on_voice_dl_progress(lg, done, total))
-        th.finished.connect(lambda path, mm=m: self._on_voice_dl_finished(mm, path))
-        th.error.connect(lambda err, mm=m: self._on_voice_dl_error(mm, err))
+        th = ModelDownloadThread(m["url"], path)
+        self._voice_downloads[model_id] = {"thread": th, "done": 0, "total": m["size_mb"] * 1024 * 1024}
+        th.progress.connect(lambda done, total, x=model_id: self._on_voice_dl_progress(x, done, total))
+        th.finished.connect(lambda _path, x=model_id: self._on_voice_install_done(x))
+        th.error.connect(lambda err, x=model_id: self._on_voice_dl_error(x, err))
         th.start()
         self._refresh_voice_settings()
         self._refresh_sidebar_downloads()
 
-    def _on_voice_dl_progress(self, lang, done, total):
-        dl = self._voice_downloads.get(lang)
+    def _on_voice_dl_progress(self, model_id, done, total):
+        dl = self._voice_downloads.get(model_id)
         if dl:
             dl["done"], dl["total"] = done, total
-            self._update_voice_dl_widgets(lang)
-            self._update_sidebar_download("voice:" + lang, done, total)
+            self._update_voice_dl_widgets(model_id)
+            self._update_sidebar_download("voice:" + model_id, done, total)
 
-    def _on_voice_dl_finished(self, m, zip_path):
-        lang = m["lang"]
-        dl = self._voice_downloads.get(lang)
-        if not dl:
-            return
-        dl["stage"] = "extract"
-        th = VoskExtractThread(zip_path, self._vosk_model_dir(lang))
-        dl["thread"] = th
-        th.finished.connect(lambda _p, mm=m: self._on_voice_install_done(mm))
-        th.error.connect(lambda err, mm=m: self._on_voice_dl_error(mm, err))
-        th.start()
-        self._refresh_voice_settings()
-        self._update_sidebar_download("voice:" + lang, 0, 0, "extract")
+    def _on_voice_install_done(self, model_id):
+        self._voice_downloads.pop(model_id, None)
+        self._mark_sidebar_download_done("voice:" + model_id, self._whisper_info(model_id)["label"])
+        # A model downloaded by hand is the one the user wants to speak with
+        self._set_whisper_choice(model_id)
 
-    def _on_voice_install_done(self, m):
-        self._voice_downloads.pop(m["lang"], None)
-        self._mark_sidebar_download_done("voice:" + m["lang"], L(m["label"]) + " · " + L("ses modeli"))
-        _VOSK_MODEL_CACHE.pop(self._vosk_model_dir(m["lang"]), None)
-        self._refresh_voice_settings()
-
-    def _on_voice_dl_error(self, m, err):
-        self._voice_downloads.pop(m["lang"], None)
+    def _on_voice_dl_error(self, model_id, err):
+        self._voice_downloads.pop(model_id, None)
         self._refresh_sidebar_downloads()
         self._refresh_voice_settings()
         if err != L("İndirme iptal edildi."):
             self._notify_error("voice-download", err, L("Ses modeli indirilemedi"))
 
-    def _cancel_voice_model_download(self, lang):
-        dl = self._voice_downloads.get(lang)
+    def _cancel_voice_model_download(self, model_id):
+        dl = self._voice_downloads.get(model_id)
         if dl and isinstance(dl.get("thread"), ModelDownloadThread):
             dl["thread"].cancel()
 
-    def _delete_voice_model(self, m):
+    def _delete_voice_model(self, model_id):
         reply = QMessageBox.question(
             self, L("Ses modelini sil"),
-            L("{0} ses modeli bilgisayarından silinecek. Emin misin?").format(L(m["label"])),
+            L("{0} bilgisayarından silinecek. Emin misin?").format(self._whisper_info(model_id)["label"]),
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         )
         if reply != QMessageBox.Yes:
             return
-        path = self._vosk_model_dir(m["lang"])
-        _VOSK_MODEL_CACHE.pop(path, None)
+        _WHISPER_CACHE.clear()
         try:
-            shutil.rmtree(path)
+            os.remove(self._whisper_model_path(model_id))
         except OSError as e:
             self._notify_error("voice-delete", e, L("Dosya silinemedi"))
         self._refresh_voice_settings()
 
+    def _delete_old_vosk_dir(self, path):
+        reply = QMessageBox.question(
+            self, L("Ses modelini sil"),
+            L("Eski ses tanıma paketi ({0}) artık kullanılmıyor. Silinsin mi?").format(os.path.basename(path)),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
+        )
+        if reply != QMessageBox.Yes:
+            return
+        try:
+            shutil.rmtree(path)
+        except OSError as e:
+            self._notify_error("voice-delete", e, L("Dosya silinemedi"))
+        self._populate_storage_models_list()
+
     def _flash_settings_saved(self, ok=True):
         """Brief 'Saved ✓' / 'Could not save' notice beside the title."""
         lbl = getattr(self, "_settings_saved_lbl", None)
-        if lbl is None or sip.isdeleted(lbl):
+        if lbl is None or _qt_deleted(lbl):
             return
         if ok:
             lbl.setText(L("Kaydedildi ✓"))
@@ -7097,7 +7335,7 @@ class ChatApp(QWidget):
             self._settings_saved_hide_timer = QTimer(self)
             self._settings_saved_hide_timer.setSingleShot(True)
             self._settings_saved_hide_timer.timeout.connect(
-                lambda: (not sip.isdeleted(self._settings_saved_lbl)) and self._settings_saved_lbl.setVisible(False))
+                lambda: (not _qt_deleted(self._settings_saved_lbl)) and self._settings_saved_lbl.setVisible(False))
         self._settings_saved_hide_timer.start(1800 if ok else 4000)
 
     def _schedule_settings_save(self, delay=400):
@@ -7150,7 +7388,7 @@ class ChatApp(QWidget):
     def _sync_settings_rows(self):
         """Fully hides rows whose control is hidden (e.g. 'Server address' under GGUF)."""
         for row, ctrl in getattr(self, "_settings_dynamic_rows", []):
-            if not sip.isdeleted(row) and not sip.isdeleted(ctrl):
+            if not _qt_deleted(row) and not _qt_deleted(ctrl):
                 row.setVisible(not ctrl.isHidden())
 
     def _rebuild_settings_panel(self):
@@ -7798,23 +8036,27 @@ class ChatApp(QWidget):
         table = tr if self._is_turkish_ui() else en
         return table.get(key, key)
 
+    @staticmethod
+    def _sidebar_main_btn_style():
+        """New chat, recommended models and save chat: plain like the settings menu, but in clear white."""
+        return (
+            "QPushButton{background:transparent;color:#ffffff;border:none;border-radius:10px;"
+            "font-size:13px;text-align:left;padding:0 14px;}"
+            "QPushButton:hover{background:rgba(255,255,255,0.06);}"
+        )
+
     def _refresh_sidebar_action_styles(self):
-        # Same look as the category buttons in the settings menu
         if hasattr(self, "recommendations_button"):
             active = self._recommendations_open
-            self.recommendations_button.setStyleSheet(self._settings_category_btn_style(active))
-            self.recommendations_button.set_icon_color(SETTINGS_ACCENT if active else "#9a9a9a")
+            self.recommendations_button.setStyleSheet(
+                self._settings_category_btn_style(True) if active else self._sidebar_main_btn_style())
+            self.recommendations_button.set_icon_color(SETTINGS_ACCENT if active else "#ffffff")
         if hasattr(self, "new_chat_button"):
-            self.new_chat_button.setStyleSheet(
-                "QPushButton{background:" + SETTINGS_ACCENT + ";color:#ffffff;border:none;border-radius:10px;"
-                "font-size:13px;font-weight:bold;text-align:left;padding:0 14px;}"
-                "QPushButton:hover{background:#4d90ff;}"
-                "QPushButton:pressed{background:#2f6fd6;}"
-            )
+            self.new_chat_button.setStyleSheet(self._sidebar_main_btn_style())
             self.new_chat_button.set_icon_color("#ffffff")
         if hasattr(self, "save_chat_button"):
-            self.save_chat_button.setStyleSheet(self._settings_category_btn_style(False))
-            self.save_chat_button.set_icon_color("#9a9a9a")
+            self.save_chat_button.setStyleSheet(self._sidebar_main_btn_style())
+            self.save_chat_button.set_icon_color("#ffffff")
         if hasattr(self, "settings_button"):
             active = getattr(self, "_settings_open", False)
             self.settings_button.setStyleSheet(self._settings_category_btn_style(active))
@@ -9650,14 +9892,14 @@ class ChatApp(QWidget):
 
     def _library_get_card(self, e):
         card = self._library_card_cache.get(e["name"])
-        if card is None or sip.isdeleted(card):
+        if card is None or _qt_deleted(card):
             card = self._build_library_card(e)
             self._library_card_cache[e["name"]] = card
         return card
 
     def _invalidate_library_cards(self):
         for card in self._library_card_cache.values():
-            if not sip.isdeleted(card):
+            if not _qt_deleted(card):
                 card.setParent(None)
         self._library_card_cache = {}
 
@@ -9666,7 +9908,7 @@ class ChatApp(QWidget):
         groups = (self._library_card_cache.items(), getattr(self, "_library_featured_cards", {}).items())
         for items in groups:
             for n, card in list(items):
-                if sip.isdeleted(card):
+                if _qt_deleted(card):
                     continue
                 self._style_library_card(card, card._lib_color, n == name, card._lib_featured)
 
@@ -9725,8 +9967,13 @@ class ChatApp(QWidget):
             card.setVisible(True)
             shown_names.add(e["name"])
         for name, card in self._library_card_cache.items():
-            if name not in shown_names and not sip.isdeleted(card):
+            if name not in shown_names and not _qt_deleted(card):
                 card.setVisible(False)
+        # FlowLayout does not lay itself out again when the same cards come back in a new order
+        # (sorting): without this the screen kept the old order. The box's real rect is used,
+        # the layout's remembered geometry can be stale and narrow.
+        self._library_grid.invalidate()
+        self._library_grid.setGeometry(self._library_grid_box.contentsRect())
 
         query = self._company_search_input.text().strip()
         intro = (not query) and self._library_intent == "for_you" and self._active_filter_count() == 0
@@ -9800,7 +10047,7 @@ class ChatApp(QWidget):
         for key, label in self._SORTS:
             act = menu.addAction(("✓  " if key == self._library_sort else "     ") + L(label))
             act.triggered.connect(lambda _, k=key: self._set_library_sort(k))
-        menu.exec_(self._library_sort_btn.mapToGlobal(QPoint(0, self._library_sort_btn.height() + 4)))
+        menu.exec(self._library_sort_btn.mapToGlobal(QPoint(0, self._library_sort_btn.height() + 4)))
 
     def _set_library_sort(self, key):
         self._library_sort = key
@@ -10135,7 +10382,7 @@ class ChatApp(QWidget):
         thread.start()
 
     def _apply_hf_info_to_label(self, label, info):
-        if sip.isdeleted(label):
+        if _qt_deleted(label):
             return
         downloads = info.get("downloads", 0)
         likes = info.get("likes", 0)
@@ -10146,14 +10393,16 @@ class ChatApp(QWidget):
         label.setText("  ·  ".join(parts))
 
     def _apply_hf_info_to_tags_row(self, tags_row, model, info):
-        if sip.isdeleted(tags_row):
+        if _qt_deleted(tags_row):
             return
         pipeline_tag = info.get("pipeline_tag", "")
         if pipeline_tag:
-            tags_row.addWidget(self._build_detail_chip(L("Görev"), pipeline_tag))
-        library_name = info.get("library_name", "")
-        if library_name:
-            tags_row.addWidget(self._build_detail_chip(L("Kütüphane"), library_name))
+            tasks = {"text-generation": L("Metin üretimi"), "image-text-to-text": L("Resim ve metin"),
+                     "text2text-generation": L("Metin üretimi")}
+            tags_row.addWidget(self._build_detail_chip(L("Görev"), tasks.get(pipeline_tag, pipeline_tag)))
+        # Hugging Face's library_name comes from the original model card ("transformers");
+        # DeskLLM runs the GGUF file of the repo with llama.cpp.
+        tags_row.addWidget(self._build_detail_chip(L("Biçim"), "GGUF · llama.cpp"))
 
     def _on_hf_info_ready(self, repo_id, info, label, tags_row=None, model=None):
         self._hf_info_cache[repo_id] = info
@@ -10162,7 +10411,7 @@ class ChatApp(QWidget):
             self._apply_hf_info_to_tags_row(tags_row, model, info)
 
     def _on_hf_info_error(self, repo_id, err, label):
-        if sip.isdeleted(label):
+        if _qt_deleted(label):
             return
         label.setText(L("Hugging Face bilgisi alınamadı."))
 
@@ -10233,7 +10482,7 @@ class ChatApp(QWidget):
         return markdown_to_html(text) if text else ""
 
     def _apply_hf_readme_to_label(self, label, raw_text):
-        if sip.isdeleted(label):
+        if _qt_deleted(label):
             return
         html = self._format_readme_html(raw_text)
         label.setText(html if html else L("README bulunamadı."))
@@ -10243,7 +10492,7 @@ class ChatApp(QWidget):
         self._apply_hf_readme_to_label(label, raw_text)
 
     def _on_hf_readme_error(self, repo_id, err, label):
-        if sip.isdeleted(label):
+        if _qt_deleted(label):
             return
         label.setText(L("README yüklenemedi."))
 
@@ -10499,6 +10748,13 @@ class ChatApp(QWidget):
                 entry["total"]      = total
             self._update_dl_progress_widgets(path, done, total)
 
+        def _on_status(text, path=dest_path):
+            for _btn, _bar, lbl, _box in (self._active_downloads.get(path) or {}).get("widgets_list") or []:
+                try:
+                    lbl.setText(text)
+                except RuntimeError:
+                    pass
+
         def _on_finished(path=dest_path, qname=f"{model['name']} {quant['tag']}"):
             self._active_downloads.pop(path, None)
             self._mark_sidebar_download_done(path, qname)
@@ -10566,6 +10822,7 @@ class ChatApp(QWidget):
                 "widgets_list": [(dl_btn, prog_bar, prog_lbl, prog_container)],
             }
             thread.progress.connect(_on_progress)
+            thread.status.connect(_on_status)
             thread.finished.connect(_on_finished)
             thread.error.connect(_on_error)
             thread.start()
@@ -10769,7 +11026,7 @@ class ChatApp(QWidget):
             return dict(self._system_profile_cache)
         gpu_profile = self._get_windows_gpu_profile()
         profile = {
-            "os": f"{platform.system()} {platform.release()}".strip(),
+            "os": _os_label(),
             "cpu_name": self._get_windows_cpu_name(),
             "cpu_threads": os.cpu_count() or 0,
             "ram_gb": self._system_ram_total_gb,
@@ -10854,6 +11111,8 @@ class ChatApp(QWidget):
         while layout.count():
             layout.takeAt(0)
 
+    _COMPOSER_TOOLBAR_H = 34   # the button row under the box
+
     def _adjust_composer_input_height(self):
         content_height = int(self.input.document().size().height())
         line_height = self.input.fontMetrics().height()
@@ -10868,19 +11127,20 @@ class ChatApp(QWidget):
 
         extra = max(0, new_height - content_height)
         if is_multiline:
-            # When multi-line: pin the text and icons to the BOTTOM edge, spare
+            # When multi-line: pin the text and the send button to the BOTTOM edge, spare
             # space collects only at the TOP (upward growth, chat-app style).
             bottom_margin = min(8, extra)
             top_margin = extra - bottom_margin
             row_align = Qt.AlignBottom
         else:
-            # When single-line: put both text and icons in the exact center of the box.
+            # When single-line: put the text and the send button in the exact center of the box.
             top_margin = extra // 2
             bottom_margin = extra - top_margin
             row_align = Qt.AlignVCenter
         self.input.setViewportMargins(0, top_margin, 0, bottom_margin)
-        for item in (self._composer_left_row, self.input, self._composer_right_row):
-            self.composer_layout.setAlignment(item, row_align)
+        if getattr(self, "_composer_right_row", None) is not None:
+            for item in (self.input, self._composer_right_row):
+                self.composer_layout.setAlignment(item, row_align)
 
         # composer_box's static minimumHeight does not follow the input as it grows,
         # so the box height is updated by hand to match the input.
@@ -10924,61 +11184,78 @@ class ChatApp(QWidget):
         self._clear_layout(self.input_layout)
         self._clear_layout(self.composer_layout)
 
-        # Chat-app style: on a short message the icons sit on the same line as the input.
-        # As the input turns multi-line and grows upward, the icons stay pinned to the
-        # BOTTOM edge of the row (AlignBottom) — the text rises above the icons.
-        self.composer_layout.setContentsMargins(14, 10, 10, 8)
+        # Inside the box: the text and the send button. As the text turns multi-line and grows
+        # upward, the send button stays pinned to the BOTTOM edge of the row.
+        self.composer_layout.setContentsMargins(14, 9, 10, 9)   # equal top and bottom: one line sits in the middle
         self.composer_layout.setSpacing(6)
-
-        self._composer_left_row = QHBoxLayout()
-        self._composer_left_row.setContentsMargins(0, 0, 0, 0)
-        self._composer_left_row.setSpacing(6)
-        self._composer_left_row.addWidget(self.plus_button)
-        self._composer_left_row.addWidget(self.mic_button)
-        self._composer_left_row.addWidget(self.think_button)
-        self.composer_layout.addLayout(self._composer_left_row)
-
         self.composer_layout.addWidget(self.input, 1)
-
-        # Small model picker button
-        if not hasattr(self, "_composer_model_btn"):
-            self._composer_model_btn = QPushButton("Model  ▾")
-            self._composer_model_btn.setCursor(Qt.PointingHandCursor)
-            self._composer_model_btn.setFixedHeight(28)
-            self._composer_model_btn.clicked.connect(self._show_model_switcher_menu_from_composer)
-
-        self._update_composer_model_btn()
-
         self._composer_right_row = QHBoxLayout()
         self._composer_right_row.setContentsMargins(0, 0, 0, 0)
-        self._composer_right_row.setSpacing(6)
-        self._composer_right_row.addWidget(self._composer_model_btn)
         self._composer_right_row.addWidget(self.send_button)
         self.composer_layout.addLayout(self._composer_right_row)
 
-        self.input_layout.addWidget(self.composer_box, 1)
+        # Just under the box, outside it: attach, mic and thinking on the left, the model picker on the right
+        self.input_layout.addWidget(self.composer_box)
+        self.input_layout.addWidget(self._composer_toolbar())
         self._style_composer(home_mode)
+
+    _COMPOSER_SIDE_W = 170   # both ends of the row under the box: the same width keeps the warning centred
+
+    def _composer_toolbar(self):
+        """The row under the message box; built once, the box is rearranged on every screen change."""
+        if getattr(self, "_composer_toolbar_box", None) is not None:
+            self._update_composer_model_btn()
+            return self._composer_toolbar_box
+        left_box = QWidget()
+        left_box.setStyleSheet("background:transparent;border:none;")
+        left_box.setFixedWidth(self._COMPOSER_SIDE_W)
+        left = QHBoxLayout(left_box)
+        left.setContentsMargins(0, 0, 0, 0)
+        left.setSpacing(4)
+        left.addWidget(self.plus_button)
+        left.addWidget(self.mic_button)
+        left.addWidget(self.think_button)
+        left.addStretch(1)
+
+        # Model picker: always the same width, a long name is shortened (the full name is in the tooltip)
+        self._composer_model_btn = QPushButton("Model  ▾")
+        self._composer_model_btn.setCursor(Qt.PointingHandCursor)
+        self._composer_model_btn.setFixedSize(self._COMPOSER_SIDE_W, 28)
+        self._composer_model_btn.clicked.connect(self._show_model_switcher_menu_from_composer)
+        self._update_composer_model_btn()
+
+        box = QWidget()
+        box.setStyleSheet("background:transparent;border:none;")
+        box.setFixedHeight(self._COMPOSER_TOOLBAR_H)
+        row = QHBoxLayout(box)
+        row.setContentsMargins(4, 0, 4, 0)
+        row.setSpacing(0)
+        row.addWidget(left_box)
+        # Between the buttons and the model picker, as in other chat apps
+        self._composer_disclaimer = QLabel(L("Yapay zekâ hata yapabilir. Önemli bilgileri kontrol et."))
+        self._composer_disclaimer.setAlignment(Qt.AlignCenter)
+        self._composer_disclaimer.setStyleSheet("color:#6f6f6f;font-size:11px;background:transparent;")
+        row.addWidget(self._composer_disclaimer, 1)
+        row.addWidget(self._composer_model_btn)
+        self._composer_toolbar_box = box
+        return box
 
     def _update_composer_model_btn(self):
         if not hasattr(self, "_composer_model_btn"):
             return
-        if MODEL_PATH:
-            name = os.path.basename(MODEL_PATH)
-            if len(name) > 24:
-                name = name[:22] + "…"
-            self._composer_model_btn.setText(f"{name}  ▾")
-            self._composer_model_btn.setStyleSheet(
-                "QPushButton{background:transparent;color:#ffffff;border:none;"
-                "font-size:11px;padding:0 8px;border-radius:8px;}"
-                "QPushButton:hover{color:white;background:#333333;}"
-            )
-        else:
-            self._composer_model_btn.setText(L("Model Seçilmedi  ▾"))
-            self._composer_model_btn.setStyleSheet(
-                "QPushButton{background:transparent;color:#ffffff;border:none;"
-                "font-size:11px;font-weight:bold;padding:0 8px;border-radius:8px;}"
-                "QPushButton:hover{color:#ffffff;background:#333333;}"
-            )
+        btn = self._composer_model_btn
+        name = os.path.basename(MODEL_PATH) if MODEL_PATH else L("Model Seçilmedi")
+        btn.setStyleSheet(
+            "QPushButton{background:transparent;color:#ffffff;border:none;"
+            "font-size:12px;" + ("" if MODEL_PATH else "font-weight:bold;")
+            + "padding:0 8px;border-radius:8px;text-align:right;}"
+            "QPushButton:hover{color:#ffffff;background:#333333;}"
+        )
+        btn.ensurePolished()
+        arrow = "  ▾"
+        room = self._COMPOSER_SIDE_W - 18 - btn.fontMetrics().horizontalAdvance(arrow)
+        btn.setText(btn.fontMetrics().elidedText(name, Qt.ElideRight, room) + arrow)
+        btn.setToolTip(name if MODEL_PATH else "")
 
     def _show_model_switcher_menu_from_composer(self):
         """Opens a menu from the model button inside the composer."""
@@ -11197,7 +11474,10 @@ class ChatApp(QWidget):
             if cfg.get("accent") in ACCENT_COLORS: self._current_accent_name = cfg["accent"]
             if cfg.get("font_size"): self._font_size = int(cfg["font_size"])
             if cfg.get("language") in LANGUAGES: self._current_lang = cfg["language"]
-            if cfg.get("voice_lang") in ("tr", "en"): self._voice_lang = cfg["voice_lang"]
+            # "speech_lang" since Whisper (0.9.1); the old "voice_lang" picked a Vosk pack and is not carried over
+            if cfg.get("speech_lang") in ("auto", "tr", "en"): self._voice_lang = cfg["speech_lang"]
+            if cfg.get("speech_model") in ("turbo", "small"): self._whisper_choice = cfg["speech_model"]
+            self._saved_chats_collapsed = bool(cfg.get("saved_chats_collapsed", False))
             if isinstance(cfg.get("mic_device"), str): self._mic_device = cfg["mic_device"]
             if "voice_auto_send" in cfg: self._voice_auto_send = bool(cfg["voice_auto_send"])
             if cfg.get("tts_lang_mode") in ("auto", "tr", "en"): self._tts_lang_mode = cfg["tts_lang_mode"]
@@ -11269,7 +11549,9 @@ class ChatApp(QWidget):
                 "auto_save_chats": self._auto_save_chats,
                 "check_updates": self._check_updates,
                 "last_update_check": self._last_update_check,
-                "voice_lang": self._voice_lang,
+                "speech_lang": self._voice_lang,
+                "speech_model": self._whisper_choice,
+                "saved_chats_collapsed": self._saved_chats_collapsed,
                 "mic_device": self._mic_device,
                 "voice_auto_send": self._voice_auto_send,
                 "tts_lang_mode": self._tts_lang_mode,
@@ -11479,13 +11761,18 @@ class ChatApp(QWidget):
         sections.append((L("Görsel modülleri (resim anlama)"), vision))
 
         voices = []
-        for m in self._VOICE_MODELS:
-            path = self._vosk_model_dir(m["lang"])
-            if self._is_vosk_model_dir(path):
-                voices.append(dict(name=L(m["label"]), path=path, size=self._path_size(path), icon="mic",
-                                   company=None, badge=None,
-                                   delete=lambda m=m: (self._delete_voice_model(m), self._populate_storage_models_list())))
-        sections.append((L("Konuşma tanıma paketleri"), voices))
+        active = self._active_whisper()
+        for m in self._WHISPER_MODELS:
+            if self._whisper_installed(m["id"]):
+                path = self._whisper_model_path(m["id"])
+                voices.append(dict(name=m["label"], path=path, size=self._path_size(path), icon="mic", company=None,
+                                   badge=L("aktif") if m["id"] == active else None,
+                                   delete=lambda x=m["id"]: (self._delete_voice_model(x), self._populate_storage_models_list())))
+        for path in self._old_vosk_dirs():
+            voices.append(dict(name=L("Eski ses paketi: {0}").format(os.path.basename(path)), path=path,
+                               size=self._path_size(path), icon="mic", company=None, badge=L("kullanılmıyor"),
+                               delete=lambda p=path: self._delete_old_vosk_dir(p)))
+        sections.append((L("Konuşma tanıma"), voices))
 
         search = []
         if os.path.exists(EMBED_MODEL_PATH):
@@ -11562,7 +11849,7 @@ class ChatApp(QWidget):
 
     def _populate_storage_models_list(self):
         # While the settings panel is rebuilt, the old (deleted) list may not be replaced yet
-        if not hasattr(self, "_storage_models_layout") or sip.isdeleted(self._storage_models_layout):
+        if not hasattr(self, "_storage_models_layout") or _qt_deleted(self._storage_models_layout):
             return
         lay = self._storage_models_layout
         while lay.count():
@@ -11663,7 +11950,7 @@ class ChatApp(QWidget):
         else:
             self.showNormal()
         toggle = getattr(self, "fullscreen_toggle_btn", None)
-        if toggle is not None and not sip.isdeleted(toggle) and toggle.isChecked() != self._is_fullscreen:
+        if toggle is not None and not _qt_deleted(toggle) and toggle.isChecked() != self._is_fullscreen:
             toggle.blockSignals(True)
             toggle.setChecked(self._is_fullscreen)
             toggle.blockSignals(False)
@@ -11800,7 +12087,7 @@ class ChatApp(QWidget):
         # Open the menu above the button
         pos = btn.mapToGlobal(btn.rect().topLeft())
         pos.setY(pos.y() - menu.sizeHint().height())
-        chosen = menu.exec_(pos)
+        chosen = menu.exec(pos)
         if chosen:
             data = chosen.data()
             if data == "__browse__":
@@ -12074,6 +12361,8 @@ class ChatApp(QWidget):
         self.saved_label.setText(T("saved_chats"))
         self.settings_button.setText(T("settings"))
         self.search_input.setPlaceholderText(T("search_placeholder"))
+        if getattr(self, "_composer_disclaimer", None) is not None:
+            self._composer_disclaimer.setText(L("Yapay zekâ hata yapabilir. Önemli bilgileri kontrol et."))
         self.input.setPlaceholderText(L("Kod sorunuzu yazın...") if self._chat_mode == "code" else T("input_placeholder"))
         self._refresh_welcome_message()
         self._retranslate_static_widgets()
@@ -12365,7 +12654,7 @@ class ChatApp(QWidget):
         cancel = box.addButton(L("Vazgeç"), QMessageBox.RejectRole)
         box.setDefaultButton(save)
         box.setEscapeButton(cancel)
-        box.exec_()
+        box.exec()
         clicked = box.clickedButton()
         return "save" if clicked == save else "discard" if clicked == discard else "cancel"
 
@@ -12605,32 +12894,54 @@ class ChatApp(QWidget):
     # ─────────────── MIC ───────────────
     def start_mic(self):
         if getattr(self, "mic_thread", None) is not None and self.mic_thread.isRunning():
-            self.mic_thread.stop()  # second press: stop listening and transcribe what was said
+            self.mic_thread.stop()  # second press: stop listening and write down what was said
             return
-        model_dir = self._vosk_model_dir()
-        if not self._is_vosk_model_dir(model_dir):
-            label = L(self._voice_model_info(self._voice_lang)["label"])
-            self.notify(L("{0} konuşma modeli yüklü değil. Ayarlar → Ses ve Konuşma bölümünden indirebilirsin.").format(label),
+        if not self._whisper_ready():
+            self.notify(L("Ses tanıma modeli yüklü değil. Ayarlar → Ses ve Konuşma bölümünden indirebilirsin."),
                         "warning", action=(L("Ayarları Aç"), lambda: self._show_settings("voice")))
             return
-        self.mic_thread = MicThread(model_dir, self._mic_device_index())
+        self._whisper_idle_timer.stop()
+        th = MicThread(self._whisper_model_path(self._active_whisper()), self._mic_device_index(), self._voice_lang)
+        self.mic_thread = th
+        placeholder = self.input.placeholderText()
+
+        def _on_transcribing():
+            # Listening is over (the speaker went quiet): the glow goes, the box says the text is coming
+            self._set_listening(False)
+            self.input.setPlaceholderText(L("Yazıya dökülüyor…"))
+            self.mic_button.setEnabled(False)
+
+        def _finish():
+            self._set_listening(False)
+            self.input.setPlaceholderText(placeholder)
+            self.mic_button.setEnabled(True)
+            # The model stays loaded for the next press; unused for a while, it gives its memory back
+            self._whisper_idle_timer.start()
 
         def _on_mic_done(t):
-            self._set_listening(False)
+            _finish()
             if t.strip():
                 self.input.setPlainText(t)
+                cursor = self.input.textCursor()
+                cursor.movePosition(cursor.MoveOperation.End)
+                self.input.setTextCursor(cursor)
+                self.input.setFocus()
                 if self._voice_auto_send:
                     QTimer.singleShot(0, self.ask_ai)
+            elif not th.heard:
+                self.notify(L("Ses duyulmadı. Mikrofonun açık mı? Ayarlar → Ses ve Konuşma bölümünden test edebilirsin."),
+                            "warning", action=(L("Ayarları Aç"), lambda: self._show_settings("voice")))
 
         def _on_mic_error(msg):
-            self._set_listening(False)
+            _finish()
             self._notify_error("mic", msg, L("Mikrofon"))
 
-        self.mic_thread.text_ready.connect(_on_mic_done)
-        self.mic_thread.error.connect(_on_mic_error)
-        self.mic_thread.level.connect(self._on_mic_level)
+        th.text_ready.connect(_on_mic_done)
+        th.error.connect(_on_mic_error)
+        th.level.connect(self._on_mic_level)
+        th.transcribing.connect(_on_transcribing)
         self._set_listening(True)
-        self.mic_thread.start()
+        th.start()
 
     def _composer_overlay_host(self, margin):
         """The message box's own container is exactly its size; so that a light layer fits behind it,
@@ -12670,20 +12981,20 @@ class ChatApp(QWidget):
         if want:
             m = ComposerHalo.MARGIN
             host, below = self._composer_overlay_host(m)
-            if self._halo is None or sip.isdeleted(self._halo):
+            if self._halo is None or _qt_deleted(self._halo):
                 self._halo = ComposerHalo(host)
             elif self._halo.parentWidget() is not host:
                 self._halo.setParent(host)
             self._halo.stackUnder(below)
             self._halo.show()
-        if want or (self._halo is not None and not sip.isdeleted(self._halo) and self._halo.opacity > 0):
+        if want or (self._halo is not None and not _qt_deleted(self._halo) and self._halo.opacity > 0):
             if not self._halo_timer.isActive():
                 self._halo_last = time.time()
                 self._halo_timer.start()
 
     def _tick_composer_halo(self):
         halo = getattr(self, "_halo", None)
-        if halo is None or sip.isdeleted(halo):
+        if halo is None or _qt_deleted(halo):
             self._halo_timer.stop()
             return
         now = time.time()
@@ -12722,7 +13033,7 @@ class ChatApp(QWidget):
             self._mic_glow = 0.0
             self._listen_icon_step = -1
             self._listen_placeholder = self.input.placeholderText()
-            self.input.setPlaceholderText(L("Dinleniyor… konuşabilirsin. Bitirmek için mikrofona tekrar bas."))
+            self.input.setPlaceholderText(L("Dinleniyor… konuş, susunca kendiliğinden durur."))
             self.mic_button.setToolTip(L("Dinlemeyi bitir"))
             self.composer_box.setStyleSheet(
                 f"background:{current_theme['bg_input']};border:1px solid rgb({r},{g},{b});border-radius:18px;"
@@ -12738,7 +13049,7 @@ class ChatApp(QWidget):
         else:
             self._listen_timer.stop()
             glow = getattr(self, "_listen_effect", None)
-            if glow is not None and not sip.isdeleted(glow):
+            if glow is not None and not _qt_deleted(glow):
                 glow.hide()
                 glow.deleteLater()
             self._listen_effect = None
@@ -12756,7 +13067,7 @@ class ChatApp(QWidget):
 
     def _tick_listen_glow(self):
         effect = getattr(self, "_listen_effect", None)
-        if effect is None or sip.isdeleted(effect):
+        if effect is None or _qt_deleted(effect):
             return
         target = getattr(self, "_mic_level_target", 0.0)
         # Fast on the way up, soft on the way down
@@ -13124,7 +13435,7 @@ class ChatApp(QWidget):
         self._refresh_doc_chip()
 
     def _refresh_doc_chip(self):
-        chip = self._doc_chip if (self._doc_chip is not None and not sip.isdeleted(self._doc_chip)) else None
+        chip = self._doc_chip if (self._doc_chip is not None and not _qt_deleted(self._doc_chip)) else None
         if not self._docs_wanted:
             if chip is not None:
                 chip.setParent(None)
@@ -13185,7 +13496,7 @@ class ChatApp(QWidget):
             act.triggered.connect(self._download_embed_model)
         menu.addSeparator()
         menu.addAction(_svg_icon("trash-2", 14, "#f87171"), L("Tüm belgeleri kaldır")).triggered.connect(self._clear_documents)
-        menu.exec_(QCursor.pos())
+        menu.exec(QCursor.pos())
 
     def _maybe_offer_embed_model(self):
         if os.path.exists(EMBED_MODEL_PATH) or self._embed_offer_shown or not HAS_NUMPY:
@@ -13480,7 +13791,7 @@ class ChatApp(QWidget):
                                            formatter=None if vision else self._answer_formatter(),
                                            prefilled=self._think_prefilled)
         self.ai_thread.token_ready.connect(lambda text, gid=gen_id: self._on_gguf_token(text, gid))
-        self.ai_thread.finished.connect(lambda gid=gen_id: self._on_gguf_done(gid))
+        self.ai_thread.done.connect(lambda gid=gen_id: self._on_gguf_done(gid))
         self.ai_thread.start()
 
     def _fit_long_message(self, text, limit):
@@ -13748,7 +14059,7 @@ class ChatApp(QWidget):
             "Yeni Sohbet",
         )
         title = " ".join(first_user.split()[:8])
-        safe  = "".join(c for c in title if c.isalnum() or c in " _-").strip()[:80].strip()
+        safe  = _safe_chat_title(title)
         if not safe or safe.startswith("_"):
             safe = "Sohbet " + safe.lstrip("_")
             safe = safe.strip()
@@ -13790,11 +14101,28 @@ class ChatApp(QWidget):
             return L("Son 30 gün")
         return L("Daha eski")
 
+    def _set_saved_chats_collapsed(self, collapsed, save=True):
+        self._saved_chats_collapsed = collapsed
+        self._apply_saved_chats_collapsed()
+        if save:
+            self._save_config()
+
+    def _apply_saved_chats_collapsed(self):
+        if not hasattr(self, "_saved_toggle_btn"):
+            return
+        collapsed = self._saved_chats_collapsed
+        self.saved_list_widget.setVisible(not collapsed)
+        self._saved_toggle_btn.set_icon("chevron-right" if collapsed else "chevron-down", "#ffffff")
+        self._saved_toggle_btn.setToolTip(L("Sohbetleri göster") if collapsed else L("Sohbetleri gizle"))
+
     def _render_saved_chats(self):
         if not hasattr(self, "saved_list_layout"):
             return
         self._clear_layout_deep(self.saved_list_layout)
         query = self.search_input.text().strip().lower() if hasattr(self, "search_input") else ""
+        if query and self._saved_chats_collapsed:
+            self._saved_chats_collapsed = False   # a search must show its results
+        self._apply_saved_chats_collapsed()
         chats = sorted(self._saved_chats, key=lambda c: c["mtime"], reverse=True)
         if query:
             chats = [c for c in chats if query in c["title"].lower()]
@@ -13830,7 +14158,6 @@ class ChatApp(QWidget):
         row = QHBoxLayout(card)
         row.setContentsMargins(10, 0, 4, 0)
         row.setSpacing(9)
-        row.addWidget(SvgLabel("message-square", 14, SETTINGS_ACCENT if active else "#6f6f6f"))
         title = ElidedLabel(chat["title"])
         title.setAttribute(Qt.WA_TransparentForMouseEvents)
         title.setStyleSheet(
@@ -13875,7 +14202,7 @@ class ChatApp(QWidget):
         )
         rename_action = menu.addAction(_svg_icon("pencil", 14, "#c8c8c8"), L("Yeniden adlandır"))
         delete_action = menu.addAction(_svg_icon("trash-2", 14, "#f87171"), L("Sil"))
-        chosen = menu.exec_(btn.mapToGlobal(QPoint(0, btn.height() + 2)))
+        chosen = menu.exec(btn.mapToGlobal(QPoint(0, btn.height() + 2)))
         if chosen == rename_action:
             self._rename_saved_chat(chat)
         elif chosen == delete_action:
@@ -13885,7 +14212,7 @@ class ChatApp(QWidget):
         new_title, ok = QInputDialog.getText(self, L("Sohbeti yeniden adlandır"), L("Yeni ad:"), text=chat["title"])
         if not ok:
             return
-        safe = "".join(c for c in new_title if c.isalnum() or c in " _-").strip()[:80].strip()
+        safe = _safe_chat_title(new_title)
         if not safe or safe == chat["title"]:
             return
         old_path = chat["path"]
@@ -13948,9 +14275,8 @@ class ChatApp(QWidget):
         for path, entry in self._active_downloads.items():
             items.append((path, entry.get("name") or os.path.basename(path),
                           entry.get("downloaded", 0), entry.get("total") or entry.get("expected", 0), "download"))
-        for lang, dl in getattr(self, "_voice_downloads", {}).items():
-            label = L(self._voice_model_info(lang)["label"]) + " · " + L("ses modeli")
-            items.append(("voice:" + lang, label, dl.get("done", 0), dl.get("total", 0), dl.get("stage", "download")))
+        for key, dl in getattr(self, "_voice_downloads", {}).items():
+            items.append(("voice:" + key, self._whisper_info(key)["label"], dl.get("done", 0), dl.get("total", 0), "download"))
         return items
 
     def _refresh_sidebar_downloads(self):
@@ -14028,7 +14354,7 @@ class ChatApp(QWidget):
 
     def _update_sidebar_download(self, key, done, total, stage="download"):
         widgets = getattr(self, "_sidebar_dl_rows", {}).get(key)
-        if not widgets or sip.isdeleted(widgets[0]):
+        if not widgets or _qt_deleted(widgets[0]):
             return
         bar, pct_lbl, row = widgets
         if stage == "done":
@@ -14176,7 +14502,7 @@ class ChatApp(QWidget):
         anim.start()
 
     def _clear_cascade_frame_effect(self, frame):
-        if sip.isdeleted(frame):
+        if _qt_deleted(frame):
             return
         frame.setGraphicsEffect(None)
 
@@ -14187,7 +14513,7 @@ class ChatApp(QWidget):
         timer.setInterval(16)
 
         def tick():
-            if gen != self._cascade_gen or sip.isdeleted(sb):
+            if gen != self._cascade_gen or _qt_deleted(sb):
                 timer.stop()
                 timer.deleteLater()
                 return
@@ -14271,6 +14597,12 @@ if os.name == "nt":
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("DeskLLM.App")
     except Exception:
         pass
+    # While this mutex exists the installer and the uninstaller ask the user to close DeskLLM first
+    # (AppMutex in DeskLLM.iss): files of a running app are locked and would stay behind.
+    try:
+        _RUNNING_MUTEX = ctypes.windll.kernel32.CreateMutexW(None, False, "DeskLLM.Running")
+    except Exception:
+        _RUNNING_MUTEX = None
 
 # Started at Windows login the working folder is System32; keeps relative paths correct
 os.chdir(BASE_DIR)
@@ -14288,4 +14620,4 @@ if window._is_fullscreen:
     window.showFullScreen()
 else:
     window.show()
-sys.exit(app.exec_())
+sys.exit(app.exec())

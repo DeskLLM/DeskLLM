@@ -49,7 +49,7 @@ You don't need terminal commands, a Python install or an API key. Run the instal
 - Talk about images with vision models
 
 **Voice**
-- Dictate in English or Turkish with the microphone, offline
+- Dictate with the microphone: it works out which language you speak, stops by itself when you go quiet and runs offline
 - Have answers read aloud with Windows' built-in voices
 
 **Hardware**
@@ -83,7 +83,7 @@ The CUDA engine needs NVIDIA driver 580 or newer. With an older driver, the app 
 
 ## Installation
 
-1. Download `DeskLLM-Setup-0.9.0.exe` from the [Releases](https://github.com/DeskLLM/DeskLLM/releases) page (50 MB).
+1. Download `DeskLLM-Setup-0.9.1.exe` from the [Releases](https://github.com/DeskLLM/DeskLLM/releases) page (50 MB).
 2. Run the file. It does not need administrator rights.
 3. Tick the optional parts you want and finish the setup.
 
@@ -92,7 +92,7 @@ The app, Python and the Vulkan engine are all inside the installer, so there is 
 | Optional part | What it does | Download |
 |---|---|---|
 | NVIDIA CUDA engine | Higher speed on compatible RTX cards | 620 MB |
-| Speech recognition (English, Turkish) | Dictation with the microphone | About 40 MB per language |
+| Speech recognition (Whisper, any language) | Dictation with the microphone, on the graphics card when there is one | Turbo 547 MB or Small 181 MB |
 | Search documents by meaning | More accurate answers from your files | 330 MB |
 | Starter model (Gemma 4 E4B) | Start chatting right after setup | 5.4 GB |
 
@@ -116,10 +116,11 @@ You can start the tour again later from **Settings → App Settings → Start To
 
 | Hardware | Engine | Status |
 |---|---|---|
-| NVIDIA RTX 30 series | CUDA or Vulkan | Tested on an RTX 3070 |
+| NVIDIA RTX 30 series | CUDA or Vulkan | ✅ Works on an RTX 3070 |
 | NVIDIA RTX 40 series | CUDA or Vulkan | Supported, not tested on a real card |
 | NVIDIA RTX 50 series | CUDA or Vulkan | Experimental, not tested on a real card |
-| AMD and Intel | Vulkan | Experimental, not tested on a real card |
+| AMD Radeon | Vulkan | ✅ Works on an RX 7600 |
+| Intel | Vulkan | Experimental, not tested on a real card |
 | No graphics card | Processor | Works, but slower |
 
 If CUDA can't be used, the app continues with Vulkan automatically. If Vulkan isn't available either, the model runs on the processor.
@@ -199,7 +200,7 @@ powershell -ExecutionPolicy Bypass -File installer\build.ps1
 
 - Only a Windows version is available for now.
 - The installer is unsigned, so Windows may show a warning.
-- AMD, Intel and RTX 50 support have not been tested on real cards yet.
+- Intel and RTX 50 support have not been tested on real cards yet.
 - Vision models have not been fully tested in the Vulkan and CUDA installs.
 
 ## Roadmap
@@ -220,7 +221,7 @@ When reporting a bug, adding the output of **Settings → About → Copy Version
 
 ## Acknowledgements
 
-DeskLLM is built on these open source projects: [llama.cpp](https://github.com/ggml-org/llama.cpp), [llama-cpp-python](https://github.com/abetlen/llama-cpp-python), [PyQt5](https://www.riverbankcomputing.com/software/pyqt/), [Vosk](https://alphacephei.com/vosk/), [Lucide](https://lucide.dev) and [Simple Icons](https://simpleicons.org).
+DeskLLM is built on these open source projects: [llama.cpp](https://github.com/ggml-org/llama.cpp), [llama-cpp-python](https://github.com/abetlen/llama-cpp-python), [Qt for Python (PySide6)](https://www.qt.io/qt-for-python), [whisper.cpp](https://github.com/ggml-org/whisper.cpp), [Lucide](https://lucide.dev) and [Simple Icons](https://simpleicons.org).
 
 ## License
 
